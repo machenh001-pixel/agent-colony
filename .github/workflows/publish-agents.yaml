@@ -13,6 +13,10 @@ on:
 permissions:
   id-token: write   # required for keyless OIDC signing
   contents: read
+env:
+  # Public AGNTCY Directory instance (read-only to org members; write needs auth)
+  DIRECTORY_CLIENT_SERVER_ADDRESS: prod.gateway.ads.outshift.io:443
+  DIRECTORY_CLIENT_AUTH_MODE: oidc
 jobs:
   publish:
     runs-on: ubuntu-latest
