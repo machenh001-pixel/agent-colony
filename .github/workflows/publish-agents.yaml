@@ -1,0 +1,29 @@
+# Publish Agent Colony record to the AGNTCY Agent Directory on push.
+# Docs: https://docs.agntcy.org/dir/scenarios/  (Method 2: OIDC non-interactive keyless signing)
+# NOTE: validate `skills` taxonomy ids/names in agntcy-record.json against the OASF
+#       taxonomy, and confirm the target Directory server address for your dirctl
+#       version, before enabling. The setup-dirctl action provisions the CLI.
+name: Publish agents to AGNTCY Directory
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'directory-listings/agntcy-record.json'
+      - '.github/workflows/publish-agents.yaml'
+permissions:
+  id-token: write   # required for keyless OIDC signing
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup dirctl
+        uses: agntcy/dir/.github/actions/setup-dirctl@main
+      - name: Push and sign record
+        run: |
+          dirctl push directory-listings/agntcy-record.json --sign > record.cid
+          cat record.cid
+      - name: Publish for network discovery
+        run: |
+          dirctl routing publish "$(cat record.cid)"
