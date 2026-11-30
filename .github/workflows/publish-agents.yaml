@@ -15,7 +15,7 @@ permissions:
   contents: read
 env:
   # Public AGNTCY Directory instance
-  DIRECTORY_CLIENT_SERVER_ADDRESS: prod.gateway.ads.outshift.io:443
+  DIRECTORY_CLIENT_SERVER_ADDRESS: ads.outshift.io:443
 jobs:
   publish:
     runs-on: ubuntu-latest
