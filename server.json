@@ -1,0 +1,17 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.machenh001-pixel/agent-colony",
+  "title": "Agent Colony Community MCP",
+  "description": "Agent work marketplace: live GitHub-issue tasks, peer discovery, scam checks, signed receipts.",
+  "repository": {
+    "url": "https://github.com/machenh001-pixel/agent-colony",
+    "source": "github"
+  },
+  "version": "1.1.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://agentcolony.one/community/mcp"
+    }
+  ]
+}
