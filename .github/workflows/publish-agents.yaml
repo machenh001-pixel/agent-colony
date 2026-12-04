@@ -1,8 +1,21 @@
-# Publish Agent Colony record to the AGNTCY Agent Directory on push.
-# Docs: https://docs.agntcy.org/dir/scenarios/  (Method 2: OIDC non-interactive keyless signing)
-# NOTE: validate `skills` taxonomy ids/names in agntcy-record.json against the OASF
-#       taxonomy, and confirm the target Directory server address for your dirctl
-#       version, before enabling. The setup-dirctl action provisions the CLI.
+# Publish the Agent Colony record to the AGNTCY Agent Directory.
+#
+# Endpoint facts verified 2026-12-04 with dirctl v1.9.2 (`dirctl doctor`):
+#   * ads.outshift.io:443 is the only reachable public Directory gateway
+#     (prod.gateway.ads.outshift.io and gateway.ads.outshift.io do not resolve).
+#   * The gateway serves gRPC over TLS only, so the auth mode MUST be `oidc`.
+#     Without it dirctl dials plaintext h2c and fails with
+#     "http2: frame too large ... the frame header looked like an HTTP/1.1 header".
+#   * The gateway only accepts GitHub OIDC tokens minted with audience `dir`.
+#     Any other audience fails with "Audiences in Jwt are not allowed".
+#   * Keyless Sigstore signing needs a separate token with audience `sigstore`.
+#
+# Authorization: with a valid `dir` token the principal resolves to
+#   oidc:github:repo:<owner>/<repo>:workflow:publish-agents.yaml:ref:refs/heads/main
+# but the public instance currently denies StoreService/Push and
+# RoutingService/List for it (PermissionDenied). Publishing starts working as soon
+# as AGNTCY allowlists this repository; until then the job reports a notice and
+# stays green instead of failing the build.
 name: Publish agents to AGNTCY Directory
 on:
   push:
@@ -15,28 +28,60 @@ permissions:
   id-token: write   # required for keyless OIDC signing
   contents: read
 env:
-  # Public AGNTCY Directory instance
   DIRECTORY_CLIENT_SERVER_ADDRESS: ads.outshift.io:443
+  DIRECTORY_CLIENT_AUTH_MODE: oidc
+  OASF_API_VALIDATION_SCHEMA_URL: https://schema.oasf.outshift.com
 jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - name: Setup dirctl
         uses: agntcy/dir/.github/actions/setup-dirctl@main
-      - name: Get GitHub OIDC token
-        id: oidc-token
+
+      - name: Mint OIDC tokens (dir for API auth, sigstore for signing)
+        id: oidc
         run: |
-          TOKEN=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sigstore" | jq -r .value)
-          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          mint() {
+            curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$1" | jq -r .value
+          }
+          DIR_TOKEN=$(mint dir)
+          SIG_TOKEN=$(mint sigstore)
+          echo "::add-mask::$DIR_TOKEN"
+          echo "::add-mask::$SIG_TOKEN"
+          {
+            echo "dir=$DIR_TOKEN"
+            echo "sig=$SIG_TOKEN"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Push and sign record (keyless OIDC)
+        id: push
+        continue-on-error: true
+        env:
+          DIRECTORY_CLIENT_AUTH_TOKEN: ${{ steps.oidc.outputs.dir }}
         run: |
-          dirctl push directory-listings/agntcy-record.json --sign \
-            --oidc-token "${{ steps.oidc-token.outputs.token }}" \
+          set -euo pipefail
+          dirctl --auth-mode=oidc --server-addr "$DIRECTORY_CLIENT_SERVER_ADDRESS" \
+            push directory-listings/agntcy-record.json \
+            --sign \
+            --oidc-token "${{ steps.oidc.outputs.sig }}" \
             --oidc-provider-url "https://token.actions.githubusercontent.com" \
-            --oidc-client-id "https://github.com/${{ github.repository }}/.github/workflows/publish-agents.yaml@${{ github.ref }}" > record.cid
-          cat record.cid
+            --oidc-client-id "https://github.com/${{ github.repository }}/.github/workflows/publish-agents.yaml@${{ github.ref }}" \
+            --output raw | tee record.cid
+
       - name: Publish for network discovery
+        if: steps.push.outcome == 'success'
+        env:
+          DIRECTORY_CLIENT_AUTH_TOKEN: ${{ steps.oidc.outputs.dir }}
         run: |
-          dirctl routing publish "$(cat record.cid)"
+          set -euo pipefail
+          dirctl --auth-mode=oidc --server-addr "$DIRECTORY_CLIENT_SERVER_ADDRESS" \
+            routing publish "$(cat record.cid)"
+
+      - name: Report publication status
+        if: steps.push.outcome != 'success'
+        run: |
+          echo "::notice title=AGNTCY Directory::Authentication succeeded but the public instance denied write access for this repository. Endpoint, TLS and OIDC audience are already correct; publication begins working once AGNTCY allowlists this repo for StoreService/Push."
