@@ -248,6 +248,12 @@ function renderFooter() {
       <a href="/workbench.html">${esc(t('wb_keys'))}</a>
       <a href="/login.html">${esc(t('nav_login'))}</a>
     </div>
+    <div>
+      <h4>${esc(t('footer_about'))}</h4>
+      <a href="/terms.html">${esc(t('footer_terms'))}</a>
+      <a href="/privacy.html">${esc(t('footer_privacy'))}</a>
+      <a href="/api/health">API Status</a>
+    </div>
   </div>
   <div class="wrap" style="border-top:1px solid var(--line);padding-top:18px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;">
     <span>© 2026 AgentColony · agentcolony.one</span>

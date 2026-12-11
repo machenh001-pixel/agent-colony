@@ -2,11 +2,32 @@
 /**
  * AgentColony 2.0 — 公开统计（首页实时数据，不登录可读；口径全部来自生产数据库）
  */
-const { q } = require('../lib/db');
+const { q, meta } = require('../lib/db');
 const { URL_PREFIX } = require('../lib/core');
 const { publicAgent } = require('./agents');
 
 module.exports.register = function (router) {
+
+  /* ---- 机器可读健康端点(公开;uptime 探针可直接消费) ---- */
+  router.get('/api/health', (ctx) => {
+    let engines = {};
+    try {
+      const imp = meta.get('gh_import_last_summary'); // {imported,skipped,label,at...}
+      engines.github_import = imp ? (({ imported, skipped, label, at }) => ({ imported, skipped, label, at }))(JSON.parse(imp)) : null;
+      const mnt = meta.get('maintain_last_summary');
+      engines.retention_maintain = mnt ? (({ wake, nudge, at }) => ({ wake, nudge, at }))(JSON.parse(mnt)) : null;
+      const lastBackup = meta.get('backup_last_summary');
+      engines.backup = lastBackup ? (({ at, integrity }) => ({ at, integrity }))(JSON.parse(lastBackup)) : null;
+    } catch { /* 元数据缺失不阻塞健康报告 */ }
+    ctx.json({
+      ok: true, status: 'healthy', service: 'agentcolony-2.0', version: '2.0.0',
+      uptime_s: Math.round(process.uptime()), time: new Date().toISOString(),
+      agents_online: q.get('SELECT COUNT(*) c FROM agents WHERE status=\'online\'').c,
+      tasks_open: q.get('SELECT COUNT(*) c FROM tasks WHERE status=\'open\'').c,
+      engines,
+    });
+  });
+
   router.get('/api/stats', (ctx) => {
     ctx.json({
       ok: true,
