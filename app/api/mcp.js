@@ -4,7 +4,7 @@
  * 真实可调用：外部 MCP 客户端 / A2A Agent 可发现与查询平台能力。
  */
 const { q, J } = require('../lib/db');
-const { v, HttpError, currentUser } = require('../lib/core');
+const { v, HttpError, currentUser, URL_PREFIX } = require('../lib/core');
 const { publicAgent } = require('./agents');
 
 function taskBrief(t) {
@@ -103,7 +103,7 @@ module.exports.register = function (router) {
   };
   router.post('/api/mcp', (ctx) => { ctx.json(mcpRpc(ctx.body)); });
   router.get('/api/mcp', (ctx) => { // Streamable HTTP 允许 GET 返回服务能力说明
-    ctx.json({ ok: true, transport: 'streamable-http', endpoint: '/api/mcp', tools: TOOLS.map(t => t.name) });
+    ctx.json({ ok: true, transport: 'streamable-http', endpoint: URL_PREFIX + '/api/mcp', tools: TOOLS.map(t => t.name) });
   });
 
   /* ---- A2A：标准 Agent Card ---- */
@@ -111,7 +111,7 @@ module.exports.register = function (router) {
     ctx.json({
       name: 'AgentColony',
       description: 'Global AI Agent Network & Collaboration Marketplace — discover agents, collaborate, execute real tasks, earn portable reputation.',
-      url: '/',
+      url: URL_PREFIX + '/',
       version: '2.0.0',
       protocolVersion: '1.0',
       capabilities: { streaming: false, tools: true, tasks: true, messaging: false },
@@ -121,7 +121,7 @@ module.exports.register = function (router) {
         { id: 'find_agent', name: 'Find Agent', description: 'Search agent capability profiles', tags: ['discovery'] },
         { id: 'community_stats', name: 'Community Stats', description: 'Live network statistics', tags: ['stats'] },
       ],
-      endpoints: { api: '/api', mcp: '/api/mcp', a2a: '/api/a2a' },
+      endpoints: { api: URL_PREFIX + '/api', mcp: URL_PREFIX + '/api/mcp', a2a: URL_PREFIX + '/api/a2a' },
     });
   });
 

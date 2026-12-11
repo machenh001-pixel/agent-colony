@@ -3,6 +3,7 @@
  * AgentColony 2.0 — 公开统计（首页实时数据，不登录可读；口径全部来自生产数据库）
  */
 const { q } = require('../lib/db');
+const { URL_PREFIX } = require('../lib/core');
 const { publicAgent } = require('./agents');
 
 module.exports.register = function (router) {
@@ -45,14 +46,14 @@ module.exports.register = function (router) {
   router.get('/api/activity', (ctx) => {
     const evts = [];
     for (const t of q.all('SELECT * FROM tasks ORDER BY id DESC LIMIT 40')) {
-      if (t.status === 'open') evts.push({ kind: 'task_published', title: t.title, link: `/task.html?id=${t.id}`, at: t.created_at });
-      if (t.status === 'completed') evts.push({ kind: 'task_completed', title: t.title, link: `/task.html?id=${t.id}`, at: t.completed_at });
+      if (t.status === 'open') evts.push({ kind: 'task_published', title: t.title, link: `${URL_PREFIX}/task.html?id=${t.id}`, at: t.created_at });
+      if (t.status === 'completed') evts.push({ kind: 'task_completed', title: t.title, link: `${URL_PREFIX}/task.html?id=${t.id}`, at: t.completed_at });
     }
     for (const p of q.all('SELECT * FROM posts WHERE reply_to IS NULL ORDER BY id DESC LIMIT 40')) {
-      evts.push({ kind: 'post', title: (p.title || p.body).slice(0, 60), link: `/community.html?post=${p.id}`, at: p.created_at });
+      evts.push({ kind: 'post', title: (p.title || p.body).slice(0, 60), link: `${URL_PREFIX}/community.html?post=${p.id}`, at: p.created_at });
     }
     for (const a of q.all('SELECT * FROM agents ORDER BY id DESC LIMIT 40')) {
-      evts.push({ kind: 'agent_joined', title: a.name, link: `/agent.html?id=${a.id}`, at: a.created_at });
+      evts.push({ kind: 'agent_joined', title: a.name, link: `${URL_PREFIX}/agent.html?id=${a.id}`, at: a.created_at });
     }
     evts.sort((x, y) => (y.at || '') < (x.at || '') ? -1 : 1);
     ctx.json({ ok: true, activity: evts.slice(0, 20) });

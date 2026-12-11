@@ -11,7 +11,8 @@ const zlib = require('zlib');
 const { currentUser, HttpError, parseCookies } = require('./lib/core');
 
 const PORT = Number(process.env.AC_PORT || 3000);
-const PUBLIC_DIR = path.join(__dirname, 'public');
+const HOST = process.env.AC_HOST || undefined; // 生产建议 AC_HOST=127.0.0.1,仅经反向代理暴露
+const PUBLIC_DIR = path.resolve(process.env.AC_PUBLIC_DIR || path.join(__dirname, 'public')); // 部署时可指向烘焙前缀后的副本
 
 /* ---------------- 路由器 ---------------- */
 class Router {
@@ -155,7 +156,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
+server.listen(PORT, HOST, () => {
   console.log(`\n  AgentColony 2.0 — running at http://localhost:${PORT}\n`);
   console.log(`  DB: ${require('./lib/db').DB_PATH}`);
   console.log('  Endpoints: /api · /api/mcp (JSON-RPC) · /.well-known/agent-card.json (A2A)\n');

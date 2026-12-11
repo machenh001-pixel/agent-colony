@@ -5,6 +5,9 @@
 const crypto = require('crypto');
 const { q, db } = require('./db');
 
+/* 子路径部署时(如 nginx 挂 /network/)对外生成的链接需要带前缀;反向代理剥前缀后应用自身路由不变 */
+const URL_PREFIX = (process.env.AC_URL_PREFIX || '').replace(/\/+$/, '');
+
 /* ---------------- password: scrypt ---------------- */
 function hashPassword(password, salt) {
   salt = salt || crypto.randomBytes(16).toString('hex');
@@ -132,6 +135,7 @@ function rateLimit(key, limit, windowMs) {
 
 /* ---------------- 通知 + Webhook ---------------- */
 function notify(userId, kind, title, body = '', link = '') {
+  if (link && !/^https?:/.test(link)) link = URL_PREFIX + link; // 站内链接补部署前缀
   q.run('INSERT INTO notifications(user_id,kind,title,body,link) VALUES(?,?,?,?,?)', userId, kind, title, body, link);
   fireWebhooks(userId, kind, { title, body, link });
 }
@@ -220,4 +224,5 @@ module.exports = {
   hashPassword, createSession, destroySession, createApiKey, currentUser, parseCookies,
   v, HttpError, rateLimit, notify, fireWebhooks,
   addReputation, reputationOf, issueReceipt, matchScore, stableStringify,
+  URL_PREFIX,
 };
