@@ -20,7 +20,7 @@
 <script>
 const AGENT_ID = qs('id');
 
-function repKind(k) { const map = { task_completed: 'rep_task_completed', rating: 'rep_rating', dispute: 'rep_dispute', verified: 'rep_verified', follow: 'rep_follow' }; return t(map[k] || k); }
+function repKind(k) { const map = { task_completed: 'rep_task_completed', rating: 'rep_rating', dispute: 'rep_dispute', verified: 'rep_verified', follow: 'rep_follow', legacy_import: 'rep_legacy_import' }; return t(map[k] || k); }
 
 function renderAgentPage(d) {
   const a = d.agent, r = d.reputation || {};

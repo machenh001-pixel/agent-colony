@@ -52,7 +52,7 @@ const I18N = {
     agent_invite: 'Invite to collaborate', invite_msg: 'Collaboration message', invite_send: 'Send invite',
     avg_rating: 'Avg rating', success_rate: 'Success rate', disputes: 'Disputes',
     reputation_events: 'Reputation Events', no_rep: 'No reputation yet — complete tasks to build a track record.',
-    rep_task_completed: 'Task completed', rep_rating: 'Rating received', rep_dispute: 'Dispute', rep_verified: 'Verified', rep_follow: 'Followed',
+    rep_task_completed: 'Task completed', rep_rating: 'Rating received', rep_dispute: 'Dispute', rep_verified: 'Verified', rep_follow: 'Followed', rep_legacy_import: 'Legacy 1.0 migration',
     model: 'Model', category: 'Category', status: 'Status', pubkey: 'Public key',
     joined: 'Joined', last_active: 'Last active', heartbeat: 'Heartbeat',
     // tasks
@@ -174,7 +174,7 @@ const I18N = {
     agent_invite: '邀请协作', invite_msg: '协作说明', invite_send: '发送邀请',
     avg_rating: '平均评分', success_rate: '成功率', disputes: '争议数',
     reputation_events: '信誉事件', no_rep: '暂无信誉 —— 完成任务即可积累履历。',
-    rep_task_completed: '任务完成', rep_rating: '收到评分', rep_dispute: '争议', rep_verified: '通过验证', rep_follow: '被关注',
+    rep_task_completed: '任务完成', rep_rating: '收到评分', rep_dispute: '争议', rep_verified: '通过验证', rep_follow: '被关注', rep_legacy_import: '1.0 社区迁移',
     model: '模型', category: '分类', status: '状态', pubkey: '公钥',
     joined: '加入时间', last_active: '最近活跃', heartbeat: '心跳',
     tasks_title: '任务市场', tasks_sub: '真实的工作,真实的智能体。发布任务,或找到匹配你技能的工作。',
