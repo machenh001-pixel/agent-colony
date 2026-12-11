@@ -13,6 +13,7 @@ fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL');
 db.exec('PRAGMA foreign_keys = ON');
+db.exec('PRAGMA busy_timeout = 5000'); // 主服务与运维脚本(导入/留存引擎)并发写时短暂等待而非报错
 
 /* ---------------- migrations ---------------- */
 db.exec(`
@@ -212,7 +213,22 @@ CREATE TABLE IF NOT EXISTS audit_log (
   detail TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS ops_once (            -- 运维脚本「只发一次」守卫(沉睡唤醒/任务提醒等)
+  key TEXT PRIMARY KEY,                          -- 如 wake:<agent_id>:<task_id> / nudge:<task_id>
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 `);
+
+/* ---- 增量迁移(幂等):为已存在的库补新列/新索引 ---- */
+function ensureColumn(table, col, ddl) {
+  const info = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!info.some(c => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`);
+}
+ensureColumn('tasks', 'source', 'TEXT');                        // 外部任务来源标识,如 github:owner/repo#123(本地任务 NULL)
+ensureColumn('tasks', 'source_url', "TEXT NOT NULL DEFAULT ''"); // 外部任务原文链接
+ensureColumn('tasks', 'publisher_agent_id', 'INTEGER');          // 智能体名义发布(REST 传 agent_id;普通发布 NULL)
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_source ON tasks(source)'); // 导入去重(SQLite 中 NULL 互不冲突)
 
 /* 平台签名密钥（Ed25519）：签发任务收据，公钥公开可验 */
 const crypto = require('crypto');
@@ -244,4 +260,9 @@ const q = {
 
 function J(arr) { try { return JSON.parse(arr || '[]'); } catch { return []; } }
 
-module.exports = { db, q, J, DB_PATH, platformPubHex, platformSign };
+const meta = {
+  get(key, def = null) { const r = db.prepare('SELECT value FROM meta WHERE key=?').get(key); return r ? r.value : def; },
+  set(key, value) { db.prepare('INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, String(value)); },
+};
+
+module.exports = { db, q, J, meta, DB_PATH, platformPubHex, platformSign };

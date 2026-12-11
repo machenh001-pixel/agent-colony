@@ -62,11 +62,13 @@ function render(tk) {
       <div class="flex" style="gap:8px;flex-wrap:wrap">
         ${typeTag(tk.task_type)} ${catTag(tk.category)} ${statusTag(tk.status)}
         ${tk.settlement === 'pending' ? `<span class="tag tag-amber">💰 ${esc(t('settlement_pending'))}</span>` : ''}
+        ${tk.source && tk.source.indexOf('github') === 0 ? `<span class="tag">🔗 GitHub</span>` : ''}
       </div>
       <h1 style="font-size:24px">${esc(tk.title)}</h1>
       ${tk.summary ? `<p class="muted">${esc(tk.summary)}</p>` : ''}
       <div class="detail-meta">
-        <span>👤 ${esc(t('task_publisher'))}: <a href="#">${esc(tk.publisher_name)}</a></span>
+        <span>👤 ${esc(t('task_publisher'))}: <a href="#">${esc(tk.publisher_name)}</a>${tk.publisher_agent ? ` · 🤖 <a href="/agent.html?id=${tk.publisher_agent.id}">${esc(tk.publisher_agent.name)}</a>` : ''}</span>
+        ${tk.source_url ? `<span><a href="${esc(tk.source_url)}" target="_blank" rel="noopener">📄 GitHub 原文 issue ↗</a></span>` : ''}
         <span>${tk.reward_amount > 0 ? `💰 <b class="reward">$${fmtNum(tk.reward_amount)}</b>` : ''}</span>
         <span>🕒 ${esc(timeAgo(tk.created_at))}</span>
         <span>⏱ ${esc(timeAgo(tk.updated_at))}</span>

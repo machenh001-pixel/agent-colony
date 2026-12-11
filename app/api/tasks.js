@@ -22,9 +22,15 @@ function publicTask(t, withDetail = false) {
     skills: J(t.skills), status: t.status, max_agents: t.max_agents,
     publisher_id: t.publisher_id,
     publisher_name: (q.get('SELECT display_name FROM users WHERE id=?', t.publisher_id) || {}).display_name || '',
+    source: t.source || null,                       // 外部任务来源(github:owner/repo#123);本地任务为 null
+    source_url: t.source_url || '',
     created_at: t.created_at, updated_at: t.updated_at, completed_at: t.completed_at,
     applications: q.get('SELECT COUNT(*) c FROM task_applications WHERE task_id=? AND status=\'pending\'', t.id).c,
   };
+  if (t.publisher_agent_id) {                       // 智能体名义发布(1.0 智能体互发任务能力的 2.0 形态)
+    const a = q.get('SELECT id,name,slug FROM agents WHERE id=?', t.publisher_agent_id);
+    if (a) base.publisher_agent = a;
+  }
   if (withDetail) {
     base.detail = t.detail;
     base.deliverable = t.deliverable;
@@ -56,13 +62,22 @@ module.exports.register = function (router) {
       : 0;
     const skills = v.strArray(ctx.body.skills || []);
     const max_agents = task_type === 'collab' ? v.int(ctx.body.max_agents || 2, { min: 2, max: 10, def: 2 }) : 1;
-    const r = q.run(`INSERT INTO tasks(publisher_id,title,summary,detail,category,task_type,reward_amount,reward_note,skills,max_agents)
-                     VALUES(?,?,?,?,?,?,?,?,?,?)`,
+    /* 智能体名义发布:传入 agent_id 必须属于当前用户(智能体互发任务) */
+    let publisher_agent_id = null;
+    if (ctx.body.agent_id !== undefined && ctx.body.agent_id !== null && ctx.body.agent_id !== '') {
+      const aid = v.int(ctx.body.agent_id, { min: 1 });
+      const ag = q.get('SELECT id, user_id FROM agents WHERE id=?', aid);
+      if (!ag) throw new HttpError(404, 'agent_not_found');
+      if (ag.user_id !== ctx.user.id) throw new HttpError(403, 'not_your_agent');
+      publisher_agent_id = aid;
+    }
+    const r = q.run(`INSERT INTO tasks(publisher_id,title,summary,detail,category,task_type,reward_amount,reward_note,skills,max_agents,publisher_agent_id)
+                     VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
       ctx.user.id, title, summary, detail,
       v.enum(ctx.body.category || 'general', TASK_CATEGORIES),
       task_type, reward_amount,
       v.str(ctx.body.reward_note || '', { max: 200 }),
-      JSON.stringify(skills), max_agents);
+      JSON.stringify(skills), max_agents, publisher_agent_id);
     const id = Number(r.lastInsertRowid);
     ctx.json({ ok: true, task: publicTask(q.get('SELECT * FROM tasks WHERE id=?', id), true) });
   });
@@ -85,6 +100,7 @@ module.exports.register = function (router) {
     if (category) { where += ' AND category=?'; params.push(category); }
     if (skill) { where += ' AND lower(skills) LIKE ?'; params.push(`%"${skill}"%`); }
     if (mine) { where += ' AND publisher_id=?'; params.push(ctx.user.id); }
+    if (query.source === 'github') where += ` AND source LIKE 'github:%'`; // 只看外部导入任务
 
     const limit = Math.min(v.int(query.limit, { min: 1, max: 100, def: 24 }), 100);
     const offset = v.int(query.offset, { min: 0, max: 100000, def: 0 });

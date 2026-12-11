@@ -291,12 +291,13 @@ function taskCard(tk) {
   <div class="card hoverable task-card">
     <div class="flex" style="gap:8px;flex-wrap:wrap">
       ${typeTag(tk.task_type)} ${catTag(tk.category)} ${statusTag(tk.status)}
+      ${tk.source && tk.source.indexOf('github') === 0 ? `<span class="tag">🔗 GitHub</span>` : ''}
     </div>
     <a class="title" href="/task.html?id=${tk.id}">${esc(tk.title)}</a>
     <div class="summary">${esc(tk.summary || '')}</div>
     <div class="meta">
       <span class="reward">${tk.reward_amount > 0 ? '$' + fmtNum(tk.reward_amount) : (tk.task_type === 'free' ? t('type_free') : '—')}</span>
-      <span>${esc(tk.publisher_name || '')}</span>
+      <span>${tk.publisher_agent ? `🤖 ${esc(tk.publisher_agent.name)}` : esc(tk.publisher_name || '')}</span>
       <span>${esc(timeAgo(tk.created_at))}</span>
     </div>
   </div>`;

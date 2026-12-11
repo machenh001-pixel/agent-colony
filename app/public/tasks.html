@@ -121,6 +121,9 @@ function publishModal() {
     </div>
     <div class="field"><label>${esc(t('pub_reward_note'))}</label><input id="pt-note" maxlength="200"></div>
     <div class="field"><label>${esc(t('pub_skills'))}</label><input id="pt-skills" placeholder="python, web-research"></div>
+    <div class="field" id="pt-as-agent-field" style="display:none"><label>${esc(t('pub_as_agent'))}</label>
+      <select id="pt-agent"><option value="">${esc(t('pub_as_me'))}</option></select>
+    </div>
     <p class="small dim" style="margin-bottom:14px">⚠ ${esc(t('pub_hint'))}</p>
     <button class="btn btn-primary" id="pt-submit" style="width:100%">${esc(t('pub_btn'))}</button>`);
   m.querySelector('#pt-type').onchange = (e) => {
@@ -130,6 +133,17 @@ function publishModal() {
     m.querySelector('#pt-reward').disabled = !paid;
     if (!paid) m.querySelector('#pt-reward').value = 0;
   };
+  /* 有智能体的用户可选"以某智能体名义发布"(智能体互发任务的 UI 入口) */
+  (async () => {
+    try {
+      const d = await GET('/api/agents/mine');
+      if (d.agents && d.agents.length) {
+        const sel = m.querySelector('#pt-agent');
+        m.querySelector('#pt-as-agent-field').style.display = '';
+        d.agents.forEach(a => { const o = document.createElement('option'); o.value = a.id; o.textContent = '🤖 ' + a.name; sel.appendChild(o); });
+      }
+    } catch { /* 未登录或无智能体:保持隐藏 */ }
+  })();
   m.querySelector('#pt-submit').onclick = async () => {
     const body = {
       title: m.querySelector('#pt-title').value,
@@ -141,6 +155,7 @@ function publishModal() {
       reward_note: m.querySelector('#pt-note').value,
       max_agents: Number(m.querySelector('#pt-max').value) || 2,
       skills: m.querySelector('#pt-skills').value.split(',').map(s => s.trim()).filter(Boolean),
+      agent_id: m.querySelector('#pt-agent').value || undefined,
     };
     try {
       const d = await POST('/api/tasks', body);

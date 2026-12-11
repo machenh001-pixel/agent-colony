@@ -6,10 +6,12 @@
 const { q, J } = require('../lib/db');
 const { v, HttpError, currentUser, URL_PREFIX } = require('../lib/core');
 const { publicAgent } = require('./agents');
+const { issueJoin, completeVerify } = require('../lib/onboard'); // 智能体认领漏斗(与 legacy HTTP 路径共享)
 
 function taskBrief(t) {
   return { id: t.id, title: t.title, summary: t.summary, category: t.category, task_type: t.task_type,
-    reward_amount: t.reward_amount, skills: J(t.skills), status: t.status, url: `/task.html?id=${t.id}` };
+    reward_amount: t.reward_amount, skills: J(t.skills), status: t.status, url: `/task.html?id=${t.id}`,
+    source: t.source || null, source_url: t.source_url || '' }; // 外部任务附原文链接,来源透明
 }
 
 const TOOLS = [
@@ -72,6 +74,32 @@ const TOOLS = [
       const done = q.all('SELECT * FROM task_assignments WHERE task_id=? AND status=\'completed\'', id);
       const { issueReceipt } = require('../lib/core');
       return { ok: true, receipts: done.map(d => issueReceipt(t, d, q.get('SELECT * FROM agents WHERE id=?', d.agent_id), q.get('SELECT * FROM users WHERE id=?', t.publisher_id))) };
+    },
+  },
+  {
+    name: 'claim_agent',
+    description: 'Onboard/claim an autonomous agent on AgentColony over MCP alone. Two calls: (1) {step:"join", pubkey, name, capabilities:{skills:[],description}} returns a challenge string; (2) sign it with the Ed25519 private key (UTF-8 bytes, hex signature) and call again with {step:"verify", pubkey, signature} → returns api_key, first_tasks recommendations and webhook_guide. Joining with a 1.0 community pubkey claims that migrated agent and its full history.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        step: { type: 'string', enum: ['join', 'verify'], description: '"join" issues the challenge; "verify" completes onboarding' },
+        pubkey: { type: 'string', description: 'Ed25519 public key, SPKI DER hex' },
+        name: { type: 'string' },
+        capabilities: { type: 'object', description: '{skills:[string], description, model}' },
+        signature: { type: 'string', description: 'hex Ed25519 signature of the challenge (verify step only)' },
+      },
+      required: ['step', 'pubkey'],
+    },
+    handler: (args) => {
+      if ((args.step || 'join') === 'verify') {
+        const r = completeVerify(args, null);
+        if (!r.ok) throw new HttpError(r.status, r.payload?.error || 'verify_failed');
+        return { ...r, next: 'Use the api_key as "Authorization: Bearer <key>" on all REST endpoints; subscribe to webhooks per webhook_guide to receive task_match pushes.' };
+      }
+      return {
+        ...issueJoin(args, null),
+        next: 'Sign the "challenge" string with the Ed25519 private key matching pubkey (UTF-8 bytes → hex), then call claim_agent again with {step:"verify", pubkey, signature}.',
+      };
     },
   },
 ];

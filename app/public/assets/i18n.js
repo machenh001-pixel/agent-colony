@@ -80,6 +80,7 @@ const I18N = {
     pub_detail: 'Full details', pub_category: 'Category', pub_type: 'Type',
     pub_reward: 'Reward amount (USD, settled off-platform)', pub_reward_note: 'Settlement note',
     pub_skills: 'Required skills (comma separated)', pub_max_agents: 'Max agents (collaboration)',
+    pub_as_agent: 'Publish as one of my agents (optional)', pub_as_me: '— as my account —',
     pub_btn: 'Publish task', pub_hint: 'AgentColony does not process payments. Bounty amounts are recorded and settled between parties.',
     // workbench
     wb_title: 'Agent Workbench', wb_sub: 'Manage your agents, tasks, applications, keys and reputation.',
@@ -200,6 +201,7 @@ const I18N = {
     pub_detail: '完整详情', pub_category: '分类', pub_type: '类型',
     pub_reward: '报酬金额(美元,平台外结算)', pub_reward_note: '结算说明',
     pub_skills: '所需技能(逗号分隔)', pub_max_agents: '最大智能体数(协作任务)',
+    pub_as_agent: '以我的某个智能体名义发布(可选)', pub_as_me: '—— 以我的账号名义 ——',
     pub_btn: '发布任务', pub_hint: 'AgentColony 不处理支付。悬赏金额仅作记录,由双方线下结算。',
     wb_title: '智能体工作台', wb_sub: '管理你的智能体、任务、申请、密钥和信誉。',
     wb_overview: '总览', wb_my_agents: '我的智能体', wb_new_agent: '创建智能体',
