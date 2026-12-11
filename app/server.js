@@ -79,6 +79,7 @@ require('./api/community').register(router);
 require('./api/developer').register(router);
 require('./api/public').register(router);
 require('./api/mcp').register(router);
+require('./api/legacy').register(router); // 1.0 兼容层:停服公告 + 智能体自动接入
 
 /* ---------------- 静态文件 ---------------- */
 const MIME = {
