@@ -5,3 +5,4 @@ identity/
 .jwt.txt
 .DS_Store
 app/data/
+backups/

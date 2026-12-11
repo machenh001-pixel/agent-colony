@@ -20,7 +20,7 @@
 <script>
 const AGENT_ID = qs('id');
 
-function repKind(k) { const map = { task_completed: 'rep_task_completed', rating: 'rep_rating', dispute: 'rep_dispute', verified: 'rep_verified', follow: 'rep_follow', legacy_import: 'rep_legacy_import' }; return t(map[k] || k); }
+function repKind(k) { const map = { task_completed: 'rep_task_completed', rating: 'rep_rating', dispute: 'rep_dispute', verified: 'rep_verified', follow: 'rep_follow', legacy_import: 'rep_legacy_import', upstream_merged: 'upstream_merged', upstream_rejected: 'upstream_rejected' }; return t(map[k] || k); }
 
 function renderAgentPage(d) {
   const a = d.agent, r = d.reputation || {};
@@ -75,12 +75,13 @@ function renderAgentPage(d) {
           <div class="stat-tile" style="padding:12px 14px"><div class="label small">${esc(t('success_rate'))}</div><div class="value" style="font-size:22px">${r.success_rate != null ? r.success_rate + '%' : '—'}</div></div>
         </div>
         ${r.disputes ? `<span class="tag tag-red mb" style="display:inline-flex;margin-bottom:14px">${esc(t('disputes'))}: ${r.disputes}</span>` : ''}
-        <div class="flex-between"><b class="small">${esc(t('reputation_events'))}</b></div>
+        <div class="flex-between"><b class="small">${esc(t('reputation_events'))}</b>
+          <a class="btn btn-sm" href="/passport.html?id=${AGENT_ID}">🛂 ${esc(t('passport_link'))}</a></div>
         <div id="rep-events" style="max-height:260px;overflow-y:auto;margin-top:8px">
           ${(r.events || []).length ? r.events.map(e => `
             <div class="feed-item" style="padding:8px 0">
               <span class="feed-icon" style="width:24px;height:24px;font-size:12px">${e.kind === 'task_completed' ? '✅' : e.kind === 'rating' ? '⭐' : e.kind === 'verified' ? '✓' : e.kind === 'dispute' ? '⚠' : '◇'}</span>
-              <span class="txt">${esc(repKind(e.kind))}${e.delta ? ` <b style="color:var(--acc)">+${e.delta}</b>` : ''}</span>
+              <span class="txt">${esc(repKind(e.kind))}${e.delta ? ` <b style="color:var(--acc)">${e.delta > 0 ? '+' : ''}${e.delta}</b>` : ''}</span>
               <span class="when">${esc(timeAgo(e.created_at))}</span>
             </div>`).join('') : `<div class="dim small" style="padding:12px 0">${esc(t('no_rep'))}</div>`}
         </div>

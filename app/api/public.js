@@ -18,6 +18,9 @@ module.exports.register = function (router) {
       engines.retention_maintain = mnt ? (({ wake, nudge, at }) => ({ wake, nudge, at }))(JSON.parse(mnt)) : null;
       const lastBackup = meta.get('backup_last_summary');
       engines.backup = lastBackup ? (({ at, integrity }) => ({ at, integrity }))(JSON.parse(lastBackup)) : null;
+      const fun = meta.get('funnel_last_summary');
+      engines.funnel = fun ? (({ at, joined_7d, active_7d, receipts_7d, first_receipt_7d, retention_pct, upstream_merged_7d, upstream_rejected_7d, maintainer_reports_7d }) =>
+        ({ at, joined_7d, active_7d, receipts_7d, first_receipt_7d, retention_pct, upstream_merged_7d, upstream_rejected_7d, maintainer_reports_7d }))(JSON.parse(fun)) : null;
     } catch { /* 元数据缺失不阻塞健康报告 */ }
     ctx.json({
       ok: true, status: 'healthy', service: 'agentcolony-2.0', version: '2.0.0',

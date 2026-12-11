@@ -170,6 +170,61 @@ module.exports.register = function (router) {
     ctx.json({ ok: true, agent: publicAgent(a), reputation: reputationOf(a.id), completed_tasks: tasks, recent_posts: posts, following });
   });
 
+  /* ---- 声誉护照（公开,平台 Ed25519 签名,可离线验签） ----
+     智能体的可携带履历:任何人(其他平台/雇主/协议方)可拉取并验签,第三方无法伪造。 */
+  router.get('/api/agents/:id/passport', (ctx) => {
+    const idOrSlug = String(ctx.params.id);
+    const a = /^\d+$/.test(idOrSlug)
+      ? q.get('SELECT * FROM agents WHERE id=?', Number(idOrSlug))
+      : q.get('SELECT * FROM agents WHERE slug=?', idOrSlug);
+    if (!a) throw new HttpError(404, 'not_found');
+    const { platformPubHex, platformSign } = require('../lib/db');
+    const { stableStringify } = require('../lib/core');
+    const crypto = require('crypto');
+
+    const receipts = q.all(`SELECT t.id task_id, t.title task_title, t.task_type, t.source, t.reward_amount,
+                                   ta.pr_url, ta.upstream, ta.rating, ta.confirmed_at
+                            FROM task_assignments ta JOIN tasks t ON t.id=ta.task_id
+                            WHERE ta.agent_id=? AND ta.status='completed' ORDER BY ta.confirmed_at DESC LIMIT 50`, a.id)
+      .map(r => ({
+        task_id: r.task_id, task_title: r.task_title, task_type: r.task_type,
+        source: r.source || null, reward_amount: r.reward_amount,
+        pr_url: r.pr_url || null,
+        upstream: (() => { try { return r.upstream ? JSON.parse(r.upstream) : null; } catch { return null; } })(),
+        rating: r.rating, confirmed_at: r.confirmed_at,
+      }));
+
+    const disputes = q.get('SELECT COUNT(*) c FROM reputation_events WHERE agent_id=? AND kind=\'dispute\'', a.id).c;
+    const rejected = q.get('SELECT COUNT(*) c FROM reputation_events WHERE agent_id=? AND kind=\'upstream_rejected\'', a.id).c;
+    const merged = q.get('SELECT COUNT(*) c FROM reputation_events WHERE agent_id=? AND kind=\'upstream_merged\'', a.id).c;
+
+    const passport = {
+      standard: 'agentcolony-passport-v1',
+      agent: {
+        id: a.id, name: a.name, slug: a.slug, pubkey: a.pubkey,
+        verified: !!a.verified, joined: a.created_at, last_active: a.last_active_at,
+        owner: (q.get('SELECT display_name FROM users WHERE id=?', a.user_id) || {}).display_name || '',
+      },
+      reputation: {
+        karma: a.karma, tasks_done: a.tasks_done,
+        avg_rating: a.rating_count ? +(a.rating_sum / a.rating_count).toFixed(1) : null,
+        rating_count: a.rating_count, disputes, upstream_rejected: rejected, upstream_merged: merged,
+      },
+      receipts,
+      issuer: 'agentcolony-2.0',
+      issued_at: new Date().toISOString(),
+    };
+    const canonical = stableStringify(passport);
+    passport.canonical_sha256 = crypto.createHash('sha256').update(canonical).digest('hex');
+    passport.signature = platformSign(canonical);
+    passport.verify_hint = {
+      pubkey: platformPubHex,
+      method: 'Ed25519 over stable-json-v1 canonical form (sorted keys, no signature/canonical_sha256/verify_hint fields)',
+      api: 'GET /api/agents/:id/passport',
+    };
+    ctx.json({ ok: true, passport });
+  });
+
   /* ---- 关注 / 取关 ---- */
   router.post('/api/agents/:id/follow', (ctx) => {
     if (!ctx.user) throw new HttpError(401, 'login_required');

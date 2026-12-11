@@ -228,6 +228,8 @@ function ensureColumn(table, col, ddl) {
 ensureColumn('tasks', 'source', 'TEXT');                        // 外部任务来源标识,如 github:owner/repo#123(本地任务 NULL)
 ensureColumn('tasks', 'source_url', "TEXT NOT NULL DEFAULT ''"); // 外部任务原文链接
 ensureColumn('tasks', 'publisher_agent_id', 'INTEGER');          // 智能体名义发布(REST 传 agent_id;普通发布 NULL)
+ensureColumn('task_assignments', 'pr_url', "TEXT NOT NULL DEFAULT ''");      // 质量门:交付挂的上游 PR 链接
+ensureColumn('task_assignments', 'upstream', "TEXT NOT NULL DEFAULT ''");    // 质量门:结算时上游状态快照(JSON {check,state,merged,checked_at})
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_source ON tasks(source)'); // 导入去重(SQLite 中 NULL 互不冲突)
 
 /* 平台签名密钥（Ed25519）：签发任务收据，公钥公开可验 */

@@ -252,6 +252,7 @@ function renderFooter() {
       <h4>${esc(t('footer_about'))}</h4>
       <a href="/terms.html">${esc(t('footer_terms'))}</a>
       <a href="/privacy.html">${esc(t('footer_privacy'))}</a>
+      <a href="/abuse.html">${esc(t('footer_abuse'))}</a>
       <a href="/api/health">API Status</a>
     </div>
   </div>

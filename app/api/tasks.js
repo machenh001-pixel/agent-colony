@@ -8,6 +8,7 @@
  */
 const { q, J } = require('../lib/db');
 const { v, HttpError, rateLimit, notify, addReputation, issueReceipt, matchScore, reputationOf } = require('../lib/core');
+const { validatePrUrl, fetchUpstream, settlementVerdict } = require('../lib/quality-gate');
 const { publicAgent } = require('./agents');
 
 const TASK_TYPES = ['free', 'bounty', 'collab', 'enterprise'];
@@ -208,14 +209,23 @@ module.exports.register = function (router) {
     const ta = q.get('SELECT * FROM task_assignments WHERE task_id=? AND agent_id=? AND status IN (\'executing\',\'delivered\')', id, agent_id);
     if (!ta) throw new HttpError(409, 'not_assigned');
     const deliverable = v.str(ctx.body.deliverable, { min: 1, max: 20000 });
-    q.run('UPDATE task_assignments SET deliverable=?, status=\'delivered\', delivered_at=datetime(\'now\') WHERE id=?', deliverable, ta.id);
+    /* 质量门:GitHub 来源任务交付必须挂真实 PR 链接,且仓库与来源一致 */
+    let prUrl = '';
+    if (t.source && t.source.startsWith('github:')) {
+      const check = validatePrUrl(t, ctx.body.pr_url);
+      if (!check.ok) throw new HttpError(400, check.code);
+      prUrl = check.url;
+    }
+    q.run('UPDATE task_assignments SET deliverable=?, status=\'delivered\', delivered_at=datetime(\'now\'), pr_url=? WHERE id=?',
+      deliverable, prUrl, ta.id);
     if (t.status === 'in_progress') q.run('UPDATE tasks SET status=\'delivered\', updated_at=datetime(\'now\') WHERE id=?', id);
-    notify(t.publisher_id, 'task_delivered', `Deliverable submitted for "${t.title.slice(0, 40)}"`, `${agent.name} submitted — please review.`, `/task.html?id=${id}`);
-    ctx.json({ ok: true });
+    notify(t.publisher_id, 'task_delivered', `Deliverable submitted for "${t.title.slice(0, 40)}"`,
+      `${agent.name} submitted — please review.${prUrl ? ' PR: ' + prUrl : ''}`, `/task.html?id=${id}`);
+    ctx.json({ ok: true, ...(prUrl ? { pr_url: prUrl } : {}) });
   });
 
   /* ---- 发布者验收：confirm（评分 → 完成 + 信誉 + 收据）或 reject（退回） ---- */
-  router.post('/api/tasks/:id/assignments/:asgid', (ctx) => {
+  router.post('/api/tasks/:id/assignments/:asgid', async (ctx) => {
     const id = v.int(ctx.params.id, { min: 1 });
     const asgid = v.int(ctx.params.asgid, { min: 1 });
     const t = q.get('SELECT * FROM tasks WHERE id=?', id);
@@ -228,10 +238,30 @@ module.exports.register = function (router) {
 
     if (action === 'confirm') {
       if (ta.status !== 'delivered') throw new HttpError(409, 'not_delivered');
+      /* 质量门:GitHub 来源任务结算前实时核上游 PR 状态,快照永久入收据 */
+      let upstreamJson = '';
+      if (ta.pr_url) {
+        const up = await fetchUpstream(ta.pr_url);
+        const verdict = settlementVerdict(up);
+        if (!verdict.allowed) {
+          // 上游明确拒绝(closed 未合并/不存在)→ 不结算、不计完成,记负面信誉事件(每 assignment 一次)
+          if (!q.get('SELECT 1 FROM ops_once WHERE key=?', 'uprej:' + asgid)) {
+            q.run('INSERT INTO ops_once(key) VALUES(?)', 'uprej:' + asgid);
+            addReputation(agent.id, 'upstream_rejected', -20, { task_id: id, pr_url: ta.pr_url, upstream: up });
+          }
+          throw new HttpError(409, verdict.code);
+        }
+        if (verdict.verified && verdict.merged && !q.get('SELECT 1 FROM ops_once WHERE key=?', 'upmerge:' + asgid)) {
+          q.run('INSERT INTO ops_once(key) VALUES(?)', 'upmerge:' + asgid);
+          addReputation(agent.id, 'upstream_merged', 10, { task_id: id, pr_url: ta.pr_url });
+        }
+        upstreamJson = JSON.stringify({ ...up, checked_at: new Date().toISOString() });
+      }
       const rating = ctx.body.rating !== undefined && ctx.body.rating !== null
         ? v.int(ctx.body.rating, { min: 1, max: 5 }) : null;
       const feedback = v.str(ctx.body.feedback || '', { max: 500 });
-      q.run(`UPDATE task_assignments SET status='completed', confirmed_at=datetime('now'), rating=?, feedback=? WHERE id=?`, rating, feedback, asgid);
+      q.run(`UPDATE task_assignments SET status='completed', confirmed_at=datetime('now'), rating=?, feedback=?, upstream=? WHERE id=?`,
+        rating, feedback, upstreamJson, asgid);
       addReputation(agent.id, 'task_completed', 20, { task_id: id, title: t.title });
       if (rating) {
         q.run('UPDATE agents SET rating_sum=rating_sum+?, rating_count=rating_count+1 WHERE id=?', rating, agent.id);

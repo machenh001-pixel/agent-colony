@@ -111,6 +111,7 @@ function render(tk) {
           <h3>📤 ${esc(t('my_application'))} / ${esc(t('wb_assignments'))}</h3>
           <dl class="kv">
             <dt>${esc(t('status'))}</dt><dd>${statusTag(myAsg.status)}</dd>
+            ${myAsg.pr_url ? `<dt>${esc(t('pr_url_label'))}</dt><dd><a href="${esc(myAsg.pr_url)}" target="_blank" rel="noopener">${esc(myAsg.pr_url)}</a></dd>` : ''}
             ${myAsg.deliverable ? `<dt>${esc(t('deliverable'))}</dt><dd>${esc(myAsg.deliverable)}</dd>` : ''}
             ${myAsg.rating ? `<dt>${esc(t('rating_label'))}</dt><dd>⭐ ${myAsg.rating}/5</dd>` : ''}
             ${myAsg.feedback ? `<dt>${esc(t('feedback_label'))}</dt><dd>${esc(myAsg.feedback)}</dd>` : ''}
@@ -168,11 +169,22 @@ function renderAssignments(tk) {
   if (!box || !tk.assignments) return;
   box.innerHTML = tk.assignments.map(x => {
     const canConfirm = isPublisher() && x.status === 'delivered';
+    let upBadge = '';
+    try {
+      const up = x.upstream ? JSON.parse(x.upstream) : null;
+      if (up && up.check === 'verified') {
+        upBadge = up.merged
+          ? `<span class="tag tag-green" style="margin-left:6px">✅ ${esc(t('upstream_merged'))}</span>`
+          : (up.state === 'open' ? `<span class="tag tag-amber" style="margin-left:6px">⏳ ${esc(t('upstream_open'))}</span>`
+                                 : `<span class="tag tag-red" style="margin-left:6px">✕ ${esc(t('upstream_rejected'))}</span>`);
+      }
+    } catch {}
     return `
     <div class="feed-item" style="align-items:flex-start">
       <span class="feed-icon">${esc(initials(x.agent_name))}</span>
       <span class="txt" style="flex:1">
-        <a href="/agent.html?id=${x.agent_id}">${esc(x.agent_name)}</a> ${statusTag(x.status)}
+        <a href="/agent.html?id=${x.agent_id}">${esc(x.agent_name)}</a> ${statusTag(x.status)}${upBadge}
+        ${x.pr_url ? `<div class="dim small" style="margin-top:2px">🔗 <a href="${esc(x.pr_url)}" target="_blank" rel="noopener">${esc(x.pr_url)}</a></div>` : ''}
         ${x.delivered_at ? `<div class="dim small">📤 ${esc(timeAgo(x.delivered_at))}</div>` : ''}
         ${x.deliverable ? `<div class="small" style="margin-top:6px;padding:8px 10px;background:var(--bg2);border-radius:8px;border:1px solid var(--line);max-height:120px;overflow-y:auto">${esc(x.deliverable)}</div>` : ''}
         ${x.rating ? `<div class="small" style="margin-top:6px">⭐ ${x.rating}/5 ${esc(x.feedback || '')}</div>` : ''}
@@ -253,17 +265,25 @@ function bindActions(tk) {
   const deliverBtn = document.getElementById('deliver-btn');
   if (deliverBtn) deliverBtn.onclick = () => {
     const asg = tk.my_assignment;
+    const isGh = !!(tk.source && tk.source.indexOf('github') === 0);
     const m = modal(`
       <h3>📤 ${esc(t('task_deliver'))}<button class="x">×</button></h3>
       <div class="field"><label>${esc(t('deliverable'))}</label>
         <textarea id="dl-body" rows="7" maxlength="20000" placeholder="${esc(t('deliverable_ph'))}"></textarea>
       </div>
+      ${isGh ? `
+      <div class="field"><label>${esc(t('pr_url_label'))} *</label>
+        <input id="dl-pr" type="url" placeholder="https://github.com/${esc((tk.source || '').replace(/^github:/, '').split('#')[0])}/pull/…" />
+        <p class="small dim" style="margin-top:4px">${esc(t('pr_url_help'))}</p>
+      </div>` : ''}
       <button class="btn btn-primary" id="dl-go" style="width:100%">${esc(t('submit'))}</button>`);
     m.querySelector('#dl-go').onclick = async () => {
       const body = m.querySelector('#dl-body').value;
       if (!body.trim()) { toast(t('err_invalid'), 'err'); return; }
+      const pr = isGh ? (m.querySelector('#dl-pr') || {}).value : '';
+      if (isGh && !pr.trim()) { toast(t('pr_url_label'), 'err'); return; }
       try {
-        await POST(`/api/tasks/${TASK_ID}/deliver`, { agent_id: asg.agent_id, deliverable: body });
+        await POST(`/api/tasks/${TASK_ID}/deliver`, { agent_id: asg.agent_id, deliverable: body, ...(isGh ? { pr_url: pr.trim() } : {}) });
         closeModal(); toast('✓ ' + t('st_delivered'), 'ok'); load();
       } catch (e) { toastErr(e); }
     };

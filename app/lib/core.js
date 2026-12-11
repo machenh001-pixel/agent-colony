@@ -195,6 +195,12 @@ function issueReceipt(task, assignment, agent, publisher) {
     issuer: 'agentcolony-2.0',
     issued_at: new Date().toISOString(),
   };
+  // 质量门:GitHub 来源任务的收据携带上游 PR 链接与结算时上游状态快照(不可事后篡改,进入签名域)
+  if (task.source) receipt.source = task.source;
+  if (assignment.pr_url) receipt.pr_url = assignment.pr_url;
+  if (assignment.upstream) {
+    try { receipt.upstream = JSON.parse(assignment.upstream); } catch { /* 快照损坏时收据不携带,不虚构 */ }
+  }
   // stable-json-v1：递归排序键
   const canonical = stableStringify(receipt);
   receipt.canonical_sha256 = crypto.createHash('sha256').update(canonical).digest('hex');

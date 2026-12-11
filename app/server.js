@@ -80,6 +80,7 @@ require('./api/developer').register(router);
 require('./api/public').register(router);
 require('./api/mcp').register(router);
 require('./api/legacy').register(router); // 1.0 兼容层:停服公告 + 智能体自动接入
+require('./api/abuse').register(router);   // 上游维护者举报通道(公开,无需注册)
 
 /* ---------------- 静态文件 ---------------- */
 const MIME = {
@@ -144,7 +145,7 @@ const server = http.createServer(async (req, res) => {
           try { ctx.body = JSON.parse(raw.toString('utf8')); } catch { ctx.body = {}; }
         }
       }
-      return route.handler(ctx);
+      return await route.handler(ctx); // await:异步 handler(质量门外网查询等)的异常同样落入下方统一错误处理
     }
     // 静态文件
     if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(req, res, pathname);
