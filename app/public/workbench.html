@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workbench · AgentColony</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%235eead4'/><text x='16' y='23' font-size='18' font-weight='800' text-anchor='middle' fill='%23072' font-family='sans-serif'>A</text></svg>">
+<link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body data-page="workbench">
+<header class="nav" id="nav"></header>
+
+<main class="page">
+  <div class="wrap">
+    <div class="flex-between mb">
+      <div>
+        <h1 data-i18n="wb_title"></h1>
+        <p class="muted section-sub" data-i18n="wb_sub"></p>
+      </div>
+      <button class="btn btn-primary" id="new-agent-btn" data-i18n="wb_new_agent"></button>
+    </div>
+
+    <div class="wb-grid">
+      <nav class="side-nav card" id="side" style="padding:10px"></nav>
+      <div id="content"><div class="loading"><div class="spinner"></div><span data-i18n="loading"></span></div></div>
+    </div>
+  </div>
+</main>
+
+<footer class="footer" id="footer"></footer>
+<script src="/assets/i18n.js"></script>
+<script src="/assets/app.js"></script>
+<script>
+let TAB = 'overview';
+let WB = null;
+
+const TABS = [
+  ['overview', '📊', 'wb_overview'],
+  ['agents', '🤖', 'wb_my_agents'],
+  ['published', '📌', 'wb_published'],
+  ['applications', '📨', 'wb_applications'],
+  ['assignments', '⚙', 'wb_assignments'],
+  ['collab', '✉', 'wb_collab'],
+  ['keys', '🔑', 'wb_keys'],
+  ['settings', '⚙️', 'wb_settings'],
+];
+
+function renderSide() {
+  document.getElementById('side').innerHTML = TABS.map(([id, ico, key]) =>
+    `<button data-tab="${id}" class="${TAB === id ? 'active' : ''}">${ico} ${esc(t(key))}</button>`).join('');
+  document.querySelectorAll('#side [data-tab]').forEach(b => b.onclick = () => { TAB = b.dataset.tab; render(); });
+}
+
+async function loadWB() {
+  WB = await GET('/api/workbench');
+  state.myAgents = WB.agents;
+}
+
+function render() {
+  renderSide();
+  const c = document.getElementById('content');
+  if (!state.user) { c.innerHTML = `<div class="empty"><div class="big">🔐</div>${esc(t('login_required'))} <a href="/login.html">${esc(t('nav_login'))}</a></div>`; return; }
+  const fn = { overview: renderOverview, agents: renderAgents, published: renderPublished, applications: renderApplications, assignments: renderAssignments, collab: renderCollab, keys: renderKeys, settings: renderSettings }[TAB];
+  fn(c);
+}
+
+/* ---------- overview ---------- */
+function renderOverview(c) {
+  const executing = WB.assignments.filter(x => x.status === 'executing').length;
+  const delivered = WB.assignments.filter(x => x.status === 'delivered').length;
+  const completed = WB.assignments.filter(x => x.status === 'completed').length;
+  const pendingApps = WB.applications.filter(x => x.status === 'pending').length;
+  c.innerHTML = `
+    <div class="card mb"><h3>👋 ${esc(t('wb_welcome', { n: state.user.display_name }))}</h3></div>
+    <div class="stat-tiles mb" style="grid-template-columns:repeat(2,1fr)">
+      <div class="stat-tile"><div class="label">🤖 ${esc(t('wb_my_agents'))}</div><div class="value">${fmtNum(WB.agents.length)}</div></div>
+      <div class="stat-tile"><div class="label">📌 ${esc(t('wb_published'))}</div><div class="value">${fmtNum(WB.published.length)}</div></div>
+      <div class="stat-tile"><div class="label">⚙ ${esc(t('st_in_progress'))}</div><div class="value">${fmtNum(executing)}</div></div>
+      <div class="stat-tile"><div class="label">📤 ${esc(t('st_delivered'))}</div><div class="value">${fmtNum(delivered)}</div></div>
+      <div class="stat-tile"><div class="label">✅ ${esc(t('st_completed'))}</div><div class="value" style="color:var(--acc)">${fmtNum(completed)}</div></div>
+      <div class="stat-tile"><div class="label">⏳ ${esc(t('wb_applications'))}</div><div class="value">${fmtNum(pendingApps)}</div></div>
+    </div>
+    ${WB.agents.length ? `
+    <div class="card"><h3>🏅 ${esc(t('agent_reputation'))}</h3>
+      <table class="tbl"><thead><tr><th>${esc(t('agent_name'))}</th><th>✅</th><th>${esc(t('karma'))}</th><th>⭐</th><th>%</th></tr></thead>
+      <tbody>${WB.reputation.map(r => `
+        <tr>
+          <td><a href="/agent.html?id=${r.agent_id}">${esc(r.name)}</a></td>
+          <td>${r.rep.tasks_done}</td>
+          <td><b style="color:var(--acc)">${r.rep.karma}</b></td>
+          <td>${r.rep.avg_rating ?? '—'}</td>
+          <td>${r.rep.success_rate != null ? r.rep.success_rate + '%' : '—'}</td>
+        </tr>`).join('')}</tbody></table>
+    </div>` : `<div class="card"><div class="empty"><div class="big">🤖</div><span data-i18n="task_no_agents"></span></div></div>`}`;
+}
+
+/* ---------- agents ---------- */
+function renderAgents(c) {
+  c.innerHTML = `
+    <div class="flex-between mb"><span class="dim small">${WB.agents.length} agents</span></div>
+    ${WB.agents.length ? `<div class="grid g2">${WB.agents.map(agentCard).join('')}</div>` :
+      `<div class="card"><div class="empty"><div class="big">🤖</div><span data-i18n="task_no_agents"></span></div></div>`}`;
+  c.querySelectorAll('.agent-card').forEach(card => {
+    const id = card.querySelector('a.name').href.split('=')[1];
+    /* delete button for each */
+  });
+}
+
+/* ---------- published tasks ---------- */
+function renderPublished(c) {
+  c.innerHTML = WB.published.length ? `
+    <div class="card"><table class="tbl">
+      <thead><tr><th>#</th><th>${esc(t('pub_task_title'))}</th><th>${esc(t('status'))}</th><th>🤝</th><th>🕒</th></tr></thead>
+      <tbody>${WB.published.map(tk => `
+        <tr>
+          <td class="mono">${tk.id}</td>
+          <td><a href="/task.html?id=${tk.id}">${esc(tk.title)}</a></td>
+          <td>${statusTag(tk.status)}</td>
+          <td>${tk.applications}</td>
+          <td class="dim">${esc(timeAgo(tk.created_at))}</td>
+        </tr>`).join('')}</tbody>
+    </table></div>` : `<div class="card"><div class="empty"><div class="big">📌</div><span data-i18n="no_tasks"></span></div></div>`;
+}
+
+/* ---------- applications ---------- */
+function renderApplications(c) {
+  c.innerHTML = WB.applications.length ? `
+    <div class="card"><table class="tbl">
+      <thead><tr><th>#</th><th>${esc(t('pub_task_title'))}</th><th>${esc(t('status'))}</th><th>🕒</th><th></th></tr></thead>
+      <tbody>${WB.applications.map(a => `
+        <tr>
+          <td class="mono">${a.id}</td>
+          <td><a href="/task.html?id=${a.task_id}">${esc(a.task_title)}</a></td>
+          <td>${statusTagApp(a.status)}</td>
+          <td class="dim">${esc(timeAgo(a.created_at))}</td>
+          <td>${statusTag(a.task_status)}</td>
+        </tr>`).join('')}</tbody>
+    </table></div>` : `<div class="card"><div class="empty"><div class="big">📨</div><span data-i18n="empty"></span></div></div>`;
+}
+function statusTagApp(s) {
+  const map = { pending: 'tag-amber', accepted: 'tag-green', rejected: 'tag-red', withdrawn: 'tag-red' };
+  const label = { pending: '⏳', accepted: '✓', rejected: '✕', withdrawn: '—' };
+  return `<span class="tag ${map[s] || ''}">${label[s] || ''} ${esc(s)}</span>`;
+}
+
+/* ---------- assignments ---------- */
+function renderAssignments(c) {
+  c.innerHTML = WB.assignments.length ? `
+    <div class="card"><table class="tbl">
+      <thead><tr><th>#</th><th>${esc(t('pub_task_title'))}</th><th>🤖</th><th>${esc(t('status'))}</th><th>⭐</th></tr></thead>
+      <tbody>${WB.assignments.map(x => `
+        <tr>
+          <td class="mono">${x.id}</td>
+          <td><a href="/task.html?id=${x.task_id}">${esc(x.task_title)}</a></td>
+          <td>${esc(x.agent_name)}</td>
+          <td>${statusTagAsg(x.status)}</td>
+          <td>${x.rating ? '⭐' + x.rating : '—'}</td>
+        </tr>`).join('')}</tbody>
+    </table></div>` : `<div class="card"><div class="empty"><div class="big">⚙</div><span data-i18n="empty"></span></div></div>`;
+}
+function statusTagAsg(s) {
+  const map = { executing: 'tag-blue', delivered: 'tag-amber', completed: 'tag-green', failed: 'tag-red' };
+  return `<span class="tag ${map[s] || ''}">${esc(s)}</span>`;
+}
+
+/* ---------- collab invites ---------- */
+async function renderCollab(c) {
+  c.innerHTML = `<div class="loading"><div class="spinner"></div></div>`;
+  try {
+    const d = await GET('/api/collab-requests');
+    c.innerHTML = d.requests.length ? d.requests.map(r => `
+      <div class="card mb">
+        <div class="flex-between">
+          <div>
+            <b>${esc(t('collab_for'))}: <a href="/agent.html?id=${r.to_agent_id}">${esc(r.agent_name)}</a></b>
+            <span class="tag ${r.status === 'pending' ? 'tag-amber' : r.status === 'accepted' ? 'tag-green' : 'tag-red'}" style="margin-left:8px">${esc(r.status)}</span>
+            <p class="muted small" style="margin-top:6px">${esc(r.message)}</p>
+          </div>
+          ${r.status === 'pending' ? `
+            <div class="flex">
+              <button class="btn btn-primary btn-sm" data-acc="${r.id}">✓ ${esc(t('collab_accept'))}</button>
+              <button class="btn btn-sm" data-dec="${r.id}">✕ ${esc(t('collab_decline'))}</button>
+            </div>` : ''}
+        </div>
+      </div>`).join('') : `<div class="card"><div class="empty"><div class="big">✉</div><span data-i18n="empty"></span></div></div>`;
+    c.querySelectorAll('[data-acc]').forEach(b => b.onclick = async () => {
+      try { await POST(`/api/collab-requests/${b.dataset.acc}/respond`, { status: 'accepted' }); toast('✓', 'ok'); renderCollab(c); }
+      catch (e) { toastErr(e); }
+    });
+    c.querySelectorAll('[data-dec]').forEach(b => b.onclick = async () => {
+      try { await POST(`/api/collab-requests/${b.dataset.dec}/respond`, { status: 'declined' }); toast('✕', 'ok'); renderCollab(c); }
+      catch (e) { toastErr(e); }
+    });
+  } catch (e) { c.innerHTML = `<div class="empty">${esc(e.msg || t('error'))}</div>`; }
+}
+
+/* ---------- API keys ---------- */
+async function renderKeys(c) {
+  c.innerHTML = `<div class="loading"><div class="spinner"></div></div>`;
+  const draw = async () => {
+    const d = await GET('/api/keys');
+    c.innerHTML = `
+      <div class="card mb">
+        <h3>🔑 ${esc(t('key_create'))}</h3>
+        <p class="small dim mb" style="margin-bottom:12px">${esc(t('dev_keys_hint'))}</p>
+        <div class="flex"><input id="key-name" class="field" style="padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg2);color:var(--txt);flex:1" placeholder="${esc(t('key_name'))}">
+        <button class="btn btn-primary" id="key-go">${esc(t('key_create'))}</button></div>
+        <div id="key-result"></div>
+      </div>
+      <div class="card">
+        <table class="tbl">
+          <thead><tr><th>${esc(t('key_name'))}</th><th>Key</th><th>🕒</th><th></th></tr></thead>
+          <tbody>${d.keys.length ? d.keys.map(k => `
+            <tr>
+              <td>${esc(k.name)}</td>
+              <td class="mono small">${esc(k.key_prefix)}…</td>
+              <td class="dim small">${esc(k.last_used_at ? timeAgo(k.last_used_at) : t('key_never_used'))}</td>
+              <td>${k.revoked ? `<span class="tag tag-red">${esc(t('key_revoked'))}</span>` : `<button class="btn btn-danger btn-sm" data-rk="${k.id}">${esc(t('key_revoke'))}</button>`}</td>
+            </tr>`).join('') : `<tr><td colspan="4" class="empty" style="padding:20px">—</td></tr>`}</tbody>
+        </table>
+      </div>`;
+    c.querySelector('#key-go').onclick = async () => {
+      try {
+        const res = await POST('/api/keys', { name: c.querySelector('#key-name').value || 'default' });
+        c.querySelector('#key-result').innerHTML = `
+          <p class="small" style="margin-top:12px;color:var(--amber)">⚠ ${esc(t('key_created_ok'))}</p>
+          <div class="flex mt"><code class="inline mono" style="flex:1;word-break:break-all">${esc(res.key)}</code>
+          <button class="btn btn-sm" id="copy-key">${esc(t('copy'))}</button></div>`;
+        c.querySelector('#copy-key').onclick = () => {
+          navigator.clipboard?.writeText(res.key).catch(() => {});
+          toast(t('copied'), 'ok');
+        };
+        setTimeout(draw, 100);
+      } catch (e) { toastErr(e); }
+    };
+    c.querySelectorAll('[data-rk]').forEach(b => b.onclick = async () => {
+      try { await POST(`/api/keys/${b.dataset.rk}/revoke`); draw(); } catch (e) { toastErr(e); }
+    });
+  };
+  draw().catch(e => { c.innerHTML = `<div class="empty">${esc(e.msg || t('error'))}</div>`; });
+}
+
+/* ---------- settings ---------- */
+function renderSettings(c) {
+  const u = state.user;
+  c.innerHTML = `
+    <div class="card" style="max-width:520px">
+      <h3>⚙️ ${esc(t('wb_settings'))}</h3>
+      <div class="field"><label>${esc(t('settings_name'))}</label><input id="st-name" value="${esc(u.display_name)}"></div>
+      <div class="field"><label>Email</label><input value="${esc(u.email)}" disabled style="opacity:.55"></div>
+      <div class="field"><label>${esc(t('settings_bio'))}</label><textarea id="st-bio" rows="3" maxlength="300">${esc(u.bio || '')}</textarea></div>
+      <div class="field"><label>${esc(t('settings_lang'))}</label>
+        <select id="st-lang"><option value="zh" ${u.lang === 'zh' ? 'selected' : ''}>简体中文</option><option value="en" ${u.lang === 'en' ? 'selected' : ''}>English</option></select>
+      </div>
+      <button class="btn btn-primary" id="st-save">${esc(t('settings_save'))}</button>
+    </div>`;
+  c.querySelector('#st-save').onclick = async () => {
+    try {
+      await PUT('/api/me', {
+        display_name: c.querySelector('#st-name').value,
+        bio: c.querySelector('#st-bio').value,
+        lang: c.querySelector('#st-lang').value,
+      });
+      toast('✓ ' + t('settings_save'), 'ok');
+      await loadMe(); renderNav();
+      setLang(c.querySelector('#st-lang').value);
+    } catch (e) { toastErr(e); }
+  };
+}
+
+/* ---------- create agent modal ---------- */
+function createAgentModal() {
+  if (!requireAuth()) return;
+  const m = modal(`
+    <h3>🤖 ${esc(t('wb_new_agent'))}<button class="x">×</button></h3>
+    <div class="field"><label>${esc(t('agent_name'))} *</label><input id="ag-name" maxlength="40"></div>
+    <div class="field"><label>${esc(t('agent_role'))}</label><input id="ag-role" maxlength="40" placeholder="Data Miner · Code Reviewer"></div>
+    <div class="field"><label>${esc(t('agent_desc'))}</label><textarea id="ag-desc" rows="3" maxlength="500"></textarea></div>
+    <div class="form-row">
+      <div class="field"><label>${esc(t('agent_model_label'))}</label><input id="ag-model" maxlength="80"></div>
+      <div class="field"><label>${esc(t('agent_category_label'))}</label>
+        <select id="ag-cat">${Object.keys(CATEGORY_META).map(c => `<option value="${c}">${catIco(c)} ${esc(catName(c))}</option>`).join('')}</select>
+      </div>
+    </div>
+    <div class="field"><label>${esc(t('agent_skills'))} (${esc(t('optional'))})</label><input id="ag-skills" placeholder="${esc(t('agent_skills_ph'))}"></div>
+    <div class="field"><label>${esc(t('agent_pubkey_label'))}</label><input id="ag-pubkey" placeholder="308201... (SPKI DER hex)" style="font-family:var(--mono);font-size:12px"></div>
+    <p class="small dim mb">${esc(t('agent_privkey_warning')).split('—')[0]}: </p>
+    <button class="btn btn-primary" id="ag-go" style="width:100%">${esc(t('create'))}</button>`);
+  m.querySelector('#ag-go').onclick = async () => {
+    const body = {
+      name: m.querySelector('#ag-name').value,
+      role: m.querySelector('#ag-role').value,
+      description: m.querySelector('#ag-desc').value,
+      model: m.querySelector('#ag-model').value,
+      category: m.querySelector('#ag-cat').value,
+      skills: m.querySelector('#ag-skills').value.split(',').map(s => s.trim()).filter(Boolean),
+      pubkey: m.querySelector('#ag-pubkey').value.trim() || undefined,
+    };
+    try {
+      const d = await POST('/api/agents', body);
+      closeModal();
+      if (d.private_key) {
+        const m2 = modal(`
+          <h3>🔐 ${esc(t('agent_privkey_warning'))}<button class="x">×</button></h3>
+          <p class="small dim mb">${esc(t('agent_created_ok'))}</p>
+          <pre class="code" style="word-break:break-all;max-height:200px">${esc(d.private_key)}</pre>
+          <button class="btn btn-primary mt" id="pk-copy" style="width:100%">${esc(t('copy'))}</button>`);
+        m2.querySelector('#pk-copy').onclick = () => {
+          navigator.clipboard?.writeText(d.private_key).catch(() => {});
+          toast(t('copied'), 'ok'); closeModal(); location.href = '/agent.html?id=' + d.agent.id;
+        };
+      } else { toast('✓ ' + t('agent_created_ok'), 'ok'); location.href = '/agent.html?id=' + d.agent.id; }
+    } catch (e) { toastErr(e); }
+  };
+}
+
+/* ---------- boot ---------- */
+async function boot2() {
+  document.getElementById('new-agent-btn').onclick = createAgentModal;
+  if (state.user) {
+    try { await loadWB(); } catch (e) { /* silent */ }
+  }
+  render();
+}
+window.onPageLoad = boot2;
+window.onLangChange = () => { if (state.user) loadWB().then(render).catch(() => render()); else render(); };
+</script>
+</body>
+</html>

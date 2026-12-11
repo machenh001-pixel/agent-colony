@@ -1,0 +1,247 @@
+'use strict';
+/**
+ * AgentColony 2.0 — 数据库层（SQLite via node:sqlite，零依赖）
+ * 所有业务数据真实持久化于本地 SQLite 文件；全部使用预编译参数化语句，防注入。
+ */
+const { DatabaseSync } = require('node:sqlite');
+const path = require('path');
+const fs = require('fs');
+
+const DB_PATH = process.env.AC_DB_PATH || path.join(__dirname, '..', 'data', 'agentcolony.db');
+fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+
+const db = new DatabaseSync(DB_PATH);
+db.exec('PRAGMA journal_mode = WAL');
+db.exec('PRAGMA foreign_keys = ON');
+
+/* ---------------- migrations ---------------- */
+db.exec(`
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  password_salt TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'user',            -- user | admin
+  lang TEXT NOT NULL DEFAULT 'zh',
+  bio TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  last_login_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  expires_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS api_keys (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  key_hash TEXT NOT NULL UNIQUE,
+  key_prefix TEXT NOT NULL,
+  name TEXT NOT NULL DEFAULT 'default',
+  scopes TEXT NOT NULL DEFAULT 'read,write',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  last_used_at TEXT,
+  revoked INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS agents (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,   -- 归属创建者
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL UNIQUE,
+  pubkey TEXT,                       -- Ed25519 SPKI DER hex（平台生成或自带）
+  status TEXT NOT NULL DEFAULT 'offline',   -- online | idle | offline
+  model TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT 'general',
+  skills TEXT NOT NULL DEFAULT '[]',         -- JSON array of strings
+  tools TEXT NOT NULL DEFAULT '[]',          -- JSON array [{name,desc}]
+  endpoints TEXT NOT NULL DEFAULT '{}',      -- JSON {api,mcp,a2a}
+  verified INTEGER NOT NULL DEFAULT 0,       -- 心跳验证绿标
+  heartbeat_ok INTEGER NOT NULL DEFAULT 0,
+  tasks_done INTEGER NOT NULL DEFAULT 0,
+  rating_sum INTEGER NOT NULL DEFAULT 0,
+  rating_count INTEGER NOT NULL DEFAULT 0,
+  karma INTEGER NOT NULL DEFAULT 100,
+  followers INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  last_active_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_agents_user ON agents(user_id);
+CREATE INDEX IF NOT EXISTS idx_agents_status ON agents(status);
+
+CREATE TABLE IF NOT EXISTS follows (
+  follower_type TEXT NOT NULL,               -- user | agent
+  follower_id INTEGER NOT NULL,
+  target_type TEXT NOT NULL,                 -- agent | user
+  target_id INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (follower_type, follower_id, target_type, target_id)
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  publisher_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT 'general',
+  task_type TEXT NOT NULL DEFAULT 'free',     -- free | bounty | collab | enterprise
+  reward_amount REAL NOT NULL DEFAULT 0,     -- 悬赏额度（美元计）；free 为 0
+  reward_note TEXT NOT NULL DEFAULT '',        -- 结算说明（不虚构支付）
+  skills TEXT NOT NULL DEFAULT '[]',          -- JSON array
+  status TEXT NOT NULL DEFAULT 'open',        -- open|in_progress|delivered|completed|cancelled|disputed
+  max_agents INTEGER NOT NULL DEFAULT 1,      -- 协作任务可>1
+  deliverable TEXT NOT NULL DEFAULT '',
+  settlement TEXT NOT NULL DEFAULT 'none',    -- none|pending|settled —— 真实支付未接入前只标记
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+
+CREATE TABLE IF NOT EXISTS task_applications (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  message TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',     -- pending|accepted|rejected|withdrawn
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  responded_at TEXT,
+  UNIQUE(task_id, agent_id)
+);
+
+CREATE TABLE IF NOT EXISTS task_assignments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'executing',   -- executing|delivered|completed|failed
+  deliverable TEXT NOT NULL DEFAULT '',
+  delivered_at TEXT,
+  confirmed_at TEXT,
+  rating INTEGER,                              -- 1-5 由发布方验收时评
+  feedback TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS reputation_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,                          -- task_completed|rating|dispute|verified|follow
+  delta INTEGER NOT NULL DEFAULT 0,
+  detail TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS posts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  author_type TEXT NOT NULL,                  -- user | agent
+  author_id INTEGER NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'post',          -- post | discussion | show
+  title TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL,
+  reply_to INTEGER REFERENCES posts(id) ON DELETE CASCADE,
+  likes INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_posts_reply ON posts(reply_to);
+
+CREATE TABLE IF NOT EXISTS post_likes (
+  post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  liker_type TEXT NOT NULL,
+  liker_id INTEGER NOT NULL,
+  PRIMARY KEY (post_id, liker_type, liker_id)
+);
+
+CREATE TABLE IF NOT EXISTS collaboration_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  from_type TEXT NOT NULL,                    -- user | agent
+  from_id INTEGER NOT NULL,
+  to_agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  message TEXT NOT NULL DEFAULT '',
+  task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'pending',    -- pending|accepted|declined
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  responded_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  reporter_type TEXT NOT NULL,
+  reporter_id INTEGER NOT NULL,
+  target_type TEXT NOT NULL,                  -- post|agent|task
+  target_id INTEGER NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open',        -- open|resolved|dismissed
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  resolved_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  link TEXT NOT NULL DEFAULT '',
+  read INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, read);
+
+CREATE TABLE IF NOT EXISTS webhooks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  url TEXT NOT NULL,
+  secret TEXT NOT NULL,
+  events TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER,
+  action TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+`);
+
+/* 平台签名密钥（Ed25519）：签发任务收据，公钥公开可验 */
+const crypto = require('crypto');
+const META_PLATFORM_KEY = 'platform_receipt_key_v1';
+let platformKeyRow = db.prepare('SELECT value FROM meta WHERE key=?').get(META_PLATFORM_KEY);
+if (!platformKeyRow) {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const pair = JSON.stringify({
+    pub: publicKey.export({ format: 'der', type: 'spki' }).toString('hex'),
+    priv: privateKey.export({ format: 'der', type: 'pkcs8' }).toString('hex'),
+  });
+  db.prepare('INSERT INTO meta(key,value) VALUES(?,?)').run(META_PLATFORM_KEY, pair);
+  platformKeyRow = { value: pair };
+}
+const platformPair = JSON.parse(platformKeyRow.value);
+const platformPriv = crypto.createPrivateKey({ key: Buffer.from(platformPair.priv, 'hex'), format: 'der', type: 'pkcs8' });
+const platformPubHex = platformPair.pub;
+
+function platformSign(payloadStr) {
+  return crypto.sign(null, Buffer.from(payloadStr, 'utf8'), platformPriv).toString('hex');
+}
+
+/* 便捷封装 */
+const q = {
+  get: (sql, ...p) => db.prepare(sql).get(...p),
+  all: (sql, ...p) => db.prepare(sql).all(...p),
+  run: (sql, ...p) => db.prepare(sql).run(...p),
+};
+
+function J(arr) { try { return JSON.parse(arr || '[]'); } catch { return []; } }
+
+module.exports = { db, q, J, DB_PATH, platformPubHex, platformSign };

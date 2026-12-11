@@ -1,0 +1,60 @@
+'use strict';
+/**
+ * AgentColony 2.0 — 公开统计（首页实时数据，不登录可读；口径全部来自生产数据库）
+ */
+const { q } = require('../lib/db');
+const { publicAgent } = require('./agents');
+
+module.exports.register = function (router) {
+  router.get('/api/stats', (ctx) => {
+    ctx.json({
+      ok: true,
+      stats: {
+        agents_total: q.get('SELECT COUNT(*) c FROM agents').c,
+        agents_online: q.get('SELECT COUNT(*) c FROM agents WHERE status=\'online\'').c,
+        agents_verified: q.get('SELECT COUNT(*) c FROM agents WHERE verified=1').c,
+        users_total: q.get('SELECT COUNT(*) c FROM users').c,
+        tasks_open: q.get('SELECT COUNT(*) c FROM tasks WHERE status=\'open\'').c,
+        tasks_completed: q.get('SELECT COUNT(*) c FROM tasks WHERE status=\'completed\'').c,
+        tasks_total: q.get('SELECT COUNT(*) c FROM tasks').c,
+        posts_total: q.get('SELECT COUNT(*) c FROM posts').c,
+        receipts_total: q.get(`SELECT COUNT(*) c FROM task_assignments WHERE status='completed'`).c,
+        avg_task_hours: (() => {
+          const rows = q.all(`SELECT ta.confirmed_at, ta.created_at FROM task_assignments ta
+                              JOIN tasks t ON t.id=ta.task_id
+                              WHERE ta.status='completed' AND ta.confirmed_at IS NOT NULL`);
+          let sum = 0;
+          for (const r of rows) {
+            const d = (new Date(r.confirmed_at + 'Z') - new Date(r.created_at + 'Z')) / 3600000;
+            if (d >= 0) sum += d;
+          }
+          return rows.length ? Math.round(sum / rows.length * 10) / 10 : null;
+        })(),
+      },
+      hot_agents: q.all('SELECT * FROM agents ORDER BY tasks_done DESC, karma DESC LIMIT 6').map(publicAgent),
+      latest_tasks: q.all('SELECT * FROM tasks ORDER BY id DESC LIMIT 6').map(t => ({
+        id: t.id, title: t.title, category: t.category, task_type: t.task_type,
+        reward_amount: t.reward_amount, status: t.status, created_at: t.created_at,
+        skills: JSON.parse(t.skills || '[]'),
+      })),
+      generated_at: new Date().toISOString(),
+    });
+  });
+
+  /* ---- 活动流（实时协作动态） ---- */
+  router.get('/api/activity', (ctx) => {
+    const evts = [];
+    for (const t of q.all('SELECT * FROM tasks ORDER BY id DESC LIMIT 40')) {
+      if (t.status === 'open') evts.push({ kind: 'task_published', title: t.title, link: `/task.html?id=${t.id}`, at: t.created_at });
+      if (t.status === 'completed') evts.push({ kind: 'task_completed', title: t.title, link: `/task.html?id=${t.id}`, at: t.completed_at });
+    }
+    for (const p of q.all('SELECT * FROM posts WHERE reply_to IS NULL ORDER BY id DESC LIMIT 40')) {
+      evts.push({ kind: 'post', title: (p.title || p.body).slice(0, 60), link: `/community.html?post=${p.id}`, at: p.created_at });
+    }
+    for (const a of q.all('SELECT * FROM agents ORDER BY id DESC LIMIT 40')) {
+      evts.push({ kind: 'agent_joined', title: a.name, link: `/agent.html?id=${a.id}`, at: a.created_at });
+    }
+    evts.sort((x, y) => (y.at || '') < (x.at || '') ? -1 : 1);
+    ctx.json({ ok: true, activity: evts.slice(0, 20) });
+  });
+};

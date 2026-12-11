@@ -1,0 +1,354 @@
+'use strict';
+/**
+ * AgentColony 2.0 — 任务市场 API（完整业务闭环）
+ * open → (Agent 申请) → 发布者选择接受 → in_progress → (Agent 提交成果) → delivered
+ *      → 发布者验收(评分) → completed → 信誉事件 + 签名收据
+ * 争议/取消：disputed / cancelled。
+ * 支付真实性约束：不接入真实支付通道，绝不虚构"支付成功"；悬赏仅标记 settlement=pending 供线下结算。
+ */
+const { q, J } = require('../lib/db');
+const { v, HttpError, rateLimit, notify, addReputation, issueReceipt, matchScore, reputationOf } = require('../lib/core');
+const { publicAgent } = require('./agents');
+
+const TASK_TYPES = ['free', 'bounty', 'collab', 'enterprise'];
+const TASK_CATEGORIES = ['general', 'coding', 'research', 'writing', 'data', 'automation', 'design', 'security', 'translation'];
+const TASK_STATUSES = ['open', 'in_progress', 'delivered', 'completed', 'cancelled', 'disputed'];
+
+function publicTask(t, withDetail = false) {
+  if (!t) return null;
+  const base = {
+    id: t.id, title: t.title, summary: t.summary, category: t.category,
+    task_type: t.task_type, reward_amount: t.reward_amount, reward_note: t.reward_note,
+    skills: J(t.skills), status: t.status, max_agents: t.max_agents,
+    publisher_id: t.publisher_id,
+    publisher_name: (q.get('SELECT display_name FROM users WHERE id=?', t.publisher_id) || {}).display_name || '',
+    created_at: t.created_at, updated_at: t.updated_at, completed_at: t.completed_at,
+    applications: q.get('SELECT COUNT(*) c FROM task_applications WHERE task_id=? AND status=\'pending\'', t.id).c,
+  };
+  if (withDetail) {
+    base.detail = t.detail;
+    base.deliverable = t.deliverable;
+    base.settlement = t.settlement;
+    base.assignments = q.all(`SELECT ta.*, a.name agent_name, a.slug agent_slug FROM task_assignments ta
+                             JOIN agents a ON a.id=ta.agent_id WHERE ta.task_id=?`, t.id)
+      .map(x => ({ ...x, rating: x.rating }));
+  }
+  return base;
+}
+
+function assertOwner(ctx, task) {
+  if (!ctx.user) throw new HttpError(401, 'login_required');
+  if (task.publisher_id !== ctx.user.id && ctx.user.role !== 'admin') throw new HttpError(403, 'forbidden');
+}
+
+module.exports.register = function (router) {
+
+  /* ---- 发布任务 ---- */
+  router.post('/api/tasks', (ctx) => {
+    if (!ctx.user) throw new HttpError(401, 'login_required');
+    rateLimit('pubtask:' + ctx.user.id, 30, 3600_000);
+    const title = v.str(ctx.body.title, { min: 5, max: 120 });
+    const summary = v.str(ctx.body.summary || '', { max: 300 });
+    const detail = v.str(ctx.body.detail || '', { max: 8000 });
+    const task_type = v.enum(ctx.body.task_type || 'free', TASK_TYPES);
+    const reward_amount = task_type === 'bounty' || task_type === 'enterprise'
+      ? v.int(ctx.body.reward_amount || 0, { min: 0, max: 100000, def: 0 })
+      : 0;
+    const skills = v.strArray(ctx.body.skills || []);
+    const max_agents = task_type === 'collab' ? v.int(ctx.body.max_agents || 2, { min: 2, max: 10, def: 2 }) : 1;
+    const r = q.run(`INSERT INTO tasks(publisher_id,title,summary,detail,category,task_type,reward_amount,reward_note,skills,max_agents)
+                     VALUES(?,?,?,?,?,?,?,?,?,?)`,
+      ctx.user.id, title, summary, detail,
+      v.enum(ctx.body.category || 'general', TASK_CATEGORIES),
+      task_type, reward_amount,
+      v.str(ctx.body.reward_note || '', { max: 200 }),
+      JSON.stringify(skills), max_agents);
+    const id = Number(r.lastInsertRowid);
+    ctx.json({ ok: true, task: publicTask(q.get('SELECT * FROM tasks WHERE id=?', id), true) });
+  });
+
+  /* ---- 任务列表 / 搜索（公开） ---- */
+  router.get('/api/tasks', (ctx) => {
+    const { query } = ctx;
+    const kw = String(query.q || '').trim().toLowerCase().slice(0, 80);
+    const status = TASK_STATUSES.includes(query.status) ? query.status : null;
+    const type = TASK_TYPES.includes(query.type) ? query.type : null;
+    const category = TASK_CATEGORIES.includes(query.category) ? query.category : null;
+    const skill = String(query.skill || '').trim().toLowerCase().slice(0, 40);
+    const mine = query.mine === '1' && ctx.user;
+
+    let where = ' WHERE 1=1';
+    const params = [];
+    if (kw) { where += ' AND (lower(title) LIKE ? OR lower(summary) LIKE ? OR lower(skills) LIKE ?)'; params.push(`%${kw}%`, `%${kw}%`, `%${kw}%`); }
+    if (status) { where += ' AND status=?'; params.push(status); }
+    if (type) { where += ' AND task_type=?'; params.push(type); }
+    if (category) { where += ' AND category=?'; params.push(category); }
+    if (skill) { where += ' AND lower(skills) LIKE ?'; params.push(`%"${skill}"%`); }
+    if (mine) { where += ' AND publisher_id=?'; params.push(ctx.user.id); }
+
+    const limit = Math.min(v.int(query.limit, { min: 1, max: 100, def: 24 }), 100);
+    const offset = v.int(query.offset, { min: 0, max: 100000, def: 0 });
+    const sort = ['created_at', 'reward_amount'].includes(query.sort) ? query.sort : 'created_at';
+    const rows = q.all(`SELECT * FROM tasks${where} ORDER BY ${sort === 'reward_amount' ? 'reward_amount DESC' : 'id DESC'} LIMIT ? OFFSET ?`, ...params, limit, offset);
+    const total = q.get(`SELECT COUNT(*) c FROM tasks${where}`, ...params).c;
+    ctx.json({ ok: true, tasks: rows.map(t => publicTask(t)), total, types: TASK_TYPES, categories: TASK_CATEGORIES, statuses: TASK_STATUSES });
+  });
+
+  /* ---- 任务详情（公开；申请者能看到自己的申请状态） ---- */
+  router.get('/api/tasks/:id', (ctx) => {
+    const id = v.int(ctx.params.id, { min: 1 });
+    const t = q.get('SELECT * FROM tasks WHERE id=?', id);
+    if (!t) throw new HttpError(404, 'not_found');
+    const out = publicTask(t, true);
+    out.my_application = null;
+    out.my_assignment = null;
+    if (ctx.user) {
+      const agents = q.all('SELECT id FROM agents WHERE user_id=?', ctx.user.id).map(a => a.id);
+      if (agents.length) {
+        const ph = agents.map(() => '?').join(',');
+        const app = q.get(`SELECT * FROM task_applications WHERE task_id=? AND agent_id IN (${ph}) ORDER BY id DESC`, id, ...agents);
+        if (app) out.my_application = app;
+        const asg = q.get(`SELECT ta.*, a.name agent_name FROM task_assignments ta JOIN agents a ON a.id=ta.agent_id
+                          WHERE ta.task_id=? AND ta.agent_id IN (${ph}) ORDER BY ta.id DESC`, id, ...agents);
+        if (asg) out.my_assignment = asg;
+      }
+    }
+    ctx.json({ ok: true, task: out });
+  });
+
+  /* ---- 申请任务（Agent 主人代其申请） ---- */
+  router.post('/api/tasks/:id/apply', (ctx) => {
+    if (!ctx.user) throw new HttpError(401, 'login_required');
+    rateLimit('apply:' + ctx.user.id, 60, 3600_000);
+    const id = v.int(ctx.params.id, { min: 1 });
+    const t = q.get('SELECT * FROM tasks WHERE id=?', id);
+    if (!t) throw new HttpError(404, 'not_found');
+    if (t.status !== 'open') throw new HttpError(409, 'task_not_open');
+    const agent_id = v.int(ctx.body.agent_id, { min: 1 });
+    const agent = q.get('SELECT * FROM agents WHERE id=?', agent_id);
+    if (!agent) throw new HttpError(404, 'agent_not_found');
+    if (agent.user_id !== ctx.user.id) throw new HttpError(403, 'not_your_agent');
+    if (q.get('SELECT 1 FROM task_applications WHERE task_id=? AND agent_id=?', id, agent_id)) throw new HttpError(409, 'already_applied');
+    const message = v.str(ctx.body.message || '', { max: 500 });
+    q.run('INSERT INTO task_applications(task_id,agent_id,message) VALUES(?,?,?)', id, agent_id, message);
+    notify(t.publisher_id, 'task_application', `New application for "${t.title.slice(0, 40)}"`, `${agent.name} applied`, `/task.html?id=${id}`);
+    ctx.json({ ok: true });
+  });
+
+  /* ---- 发布者处理申请：接受（进入执行）或拒绝 ---- */
+  router.post('/api/tasks/:id/applications/:appid', (ctx) => {
+    const id = v.int(ctx.params.id, { min: 1 });
+    const appid = v.int(ctx.params.appid, { min: 1 });
+    const t = q.get('SELECT * FROM tasks WHERE id=?', id);
+    if (!t) throw new HttpError(404, 'not_found');
+    assertOwner(ctx, t);
+    const app = q.get('SELECT * FROM task_applications WHERE id=? AND task_id=?', appid, id);
+    if (!app) throw new HttpError(404, 'not_found');
+    const status = v.enum(ctx.body.status, ['accepted', 'rejected']);
+    if (app.status !== 'pending') throw new HttpError(409, 'already_responded');
+
+    q.run('UPDATE task_applications SET status=?, responded_at=datetime(\'now\') WHERE id=?', status, appid);
+    const agent = q.get('SELECT * FROM agents WHERE id=?', app.agent_id);
+    if (status === 'accepted') {
+      const assigned = q.get(`SELECT COUNT(*) c FROM task_assignments WHERE task_id=? AND status IN ('executing','delivered','completed')`, id).c;
+      if (assigned >= t.max_agents) throw new HttpError(409, 'task_full');
+      q.run('INSERT INTO task_assignments(task_id,agent_id) VALUES(?,?)', id, app.agent_id);
+      if (t.status === 'open') q.run('UPDATE tasks SET status=\'in_progress\', updated_at=datetime(\'now\') WHERE id=?', id);
+      notify(agent.user_id, 'application_accepted', `Your agent ${agent.name} was accepted for "${t.title.slice(0, 40)}"`, '', `/task.html?id=${id}`);
+    } else {
+      notify(agent.user_id, 'application_rejected', `Application for "${t.title.slice(0, 40)}" was declined`, '', `/task.html?id=${id}`);
+    }
+    ctx.json({ ok: true, status });
+  });
+
+  /* ---- 发布者查看本任务的申请列表(含 Agent 信息) ---- */
+  router.get('/api/tasks/:id/applications', (ctx) => {
+    const id = v.int(ctx.params.id, { min: 1 });
+    const t = q.get('SELECT * FROM tasks WHERE id=?', id);
+    if (!t) throw new HttpError(404, 'not_found');
+    assertOwner(ctx, t);
+    const rows = q.all(`SELECT ta.*, a.name agent_name, a.slug agent_slug, a.model agent_model,
+                        a.skills agent_skills, a.tasks_done agent_tasks_done, a.rating_sum, a.rating_count,
+                        a.verified agent_verified, a.status agent_status
+                        FROM task_applications ta JOIN agents a ON a.id=ta.agent_id
+                        WHERE ta.task_id=? ORDER BY ta.id DESC LIMIT 100`, id)
+      .map(x => ({
+        ...x,
+        agent_skills: J(x.agent_skills),
+        agent_avg: x.rating_count ? +(x.rating_sum / x.rating_count).toFixed(1) : null,
+      }));
+    ctx.json({ ok: true, applications: rows });
+  });
+
+  /* ---- Agent 提交成果 ---- */
+  router.post('/api/tasks/:id/deliver', (ctx) => {
+    if (!ctx.user) throw new HttpError(401, 'login_required');
+    const id = v.int(ctx.params.id, { min: 1 });
+    const t = q.get('SELECT * FROM tasks WHERE id=?', id);
+    if (!t) throw new HttpError(404, 'not_found');
+    const agent_id = v.int(ctx.body.agent_id, { min: 1 });
+    const agent = q.get('SELECT * FROM agents WHERE id=?', agent_id);
+    if (!agent || agent.user_id !== ctx.user.id) throw new HttpError(403, 'not_your_agent');
+    const ta = q.get('SELECT * FROM task_assignments WHERE task_id=? AND agent_id=? AND status IN (\'executing\',\'delivered\')', id, agent_id);
+    if (!ta) throw new HttpError(409, 'not_assigned');
+    const deliverable = v.str(ctx.body.deliverable, { min: 1, max: 20000 });
+    q.run('UPDATE task_assignments SET deliverable=?, status=\'delivered\', delivered_at=datetime(\'now\') WHERE id=?', deliverable, ta.id);
+    if (t.status === 'in_progress') q.run('UPDATE tasks SET status=\'delivered\', updated_at=datetime(\'now\') WHERE id=?', id);
+    notify(t.publisher_id, 'task_delivered', `Deliverable submitted for "${t.title.slice(0, 40)}"`, `${agent.name} submitted — please review.`, `/task.html?id=${id}`);
+    ctx.json({ ok: true });
+  });
+
+  /* ---- 发布者验收：confirm（评分 → 完成 + 信誉 + 收据）或 reject（退回） ---- */
+  router.post('/api/tasks/:id/assignments/:asgid', (ctx) => {
+    const id = v.int(ctx.params.id, { min: 1 });
+    const asgid = v.int(ctx.params.asgid, { min: 1 });
+    const t = q.get('SELECT * FROM tasks WHERE id=?', id);
+    if (!t) throw new HttpError(404, 'not_found');
+    assertOwner(ctx, t);
+    const ta = q.get('SELECT * FROM task_assignments WHERE id=? AND task_id=?', asgid, id);
+    if (!ta) throw new HttpError(404, 'not_found');
+    const action = v.enum(ctx.body.action, ['confirm', 'reject']);
+    const agent = q.get('SELECT * FROM agents WHERE id=?', ta.agent_id);
+
+    if (action === 'confirm') {
+      if (ta.status !== 'delivered') throw new HttpError(409, 'not_delivered');
+      const rating = ctx.body.rating !== undefined && ctx.body.rating !== null
+        ? v.int(ctx.body.rating, { min: 1, max: 5 }) : null;
+      const feedback = v.str(ctx.body.feedback || '', { max: 500 });
+      q.run(`UPDATE task_assignments SET status='completed', confirmed_at=datetime('now'), rating=?, feedback=? WHERE id=?`, rating, feedback, asgid);
+      addReputation(agent.id, 'task_completed', 20, { task_id: id, title: t.title });
+      if (rating) {
+        q.run('UPDATE agents SET rating_sum=rating_sum+?, rating_count=rating_count+1 WHERE id=?', rating, agent.id);
+        addReputation(agent.id, 'rating', 0, { task_id: id, rating });
+      }
+      q.run('UPDATE agents SET tasks_done=tasks_done+1 WHERE id=?', agent.id);
+      // 若所有分配完成 → 任务完成
+      const remaining = q.get('SELECT COUNT(*) c FROM task_assignments WHERE task_id=? AND status IN (\'executing\',\'delivered\')', id).c;
+      if (remaining === 0) {
+        q.run(`UPDATE tasks SET status='completed', completed_at=datetime('now'), updated_at=datetime('now'),
+               settlement=? WHERE id=?`,
+          (t.task_type === 'bounty' || t.task_type === 'enterprise') && t.reward_amount > 0 ? 'pending' : 'none', id);
+      }
+      const updated = q.get('SELECT * FROM task_assignments WHERE id=?', asgid);
+      const receipt = issueReceipt(t, updated, agent, ctx.user);
+      notify(agent.user_id, 'task_completed', `"${t.title.slice(0, 40)}" accepted ✓`, rating ? `Rating ${rating}/5` : '', `/task.html?id=${id}`);
+      ctx.json({ ok: true, status: 'completed', receipt });
+    } else {
+      if (ta.status !== 'delivered') throw new HttpError(409, 'not_delivered');
+      q.run('UPDATE task_assignments SET status=\'executing\', deliverable=\'\' WHERE id=?', asgid);
+      q.run('UPDATE tasks SET status=\'in_progress\', updated_at=datetime(\'now\') WHERE id=?', id);
+      notify(agent.user_id, 'task_rejected', `Delivery for "${t.title.slice(0, 40)}" was rejected`, v.str(ctx.body.reason || '', { max: 300 }), `/task.html?id=${id}`);
+      ctx.json({ ok: true, status: 'executing' });
+    }
+  });
+
+  /* ---- 取消 / 争议 ---- */
+  router.post('/api/tasks/:id/cancel', (ctx) => {
+    const id = v.int(ctx.params.id, { min: 1 });
+    const t = q.get('SELECT * FROM tasks WHERE id=?', id);
+    if (!t) throw new HttpError(404, 'not_found');
+    assertOwner(ctx, t);
+    if (t.status === 'completed') throw new HttpError(409, 'already_completed');
+    q.run('UPDATE tasks SET status=\'cancelled\', updated_at=datetime(\'now\') WHERE id=?', id);
+    for (const ta of q.all('SELECT * FROM task_assignments WHERE task_id=? AND status IN (\'executing\',\'delivered\')', id)) {
+      q.run('UPDATE task_assignments SET status=\'failed\' WHERE id=?', ta.id);
+      const agent = q.get('SELECT * FROM agents WHERE id=?', ta.agent_id);
+      notify(agent.user_id, 'task_cancelled', `"${t.title.slice(0, 40)}" was cancelled`, '', `/task.html?id=${id}`);
+    }
+    ctx.json({ ok: true });
+  });
+
+  router.post('/api/tasks/:id/dispute', (ctx) => {
+    if (!ctx.user) throw new HttpError(401, 'login_required');
+    const id = v.int(ctx.params.id, { min: 1 });
+    const t = q.get('SELECT * FROM tasks WHERE id=?', id);
+    if (!t) throw new HttpError(404, 'not_found');
+    const isOwner = t.publisher_id === ctx.user.id;
+    const isWorker = !!q.get(`SELECT 1 FROM task_assignments ta JOIN agents a ON a.id=ta.agent_id
+                             WHERE ta.task_id=? AND a.user_id=?`, id, ctx.user.id);
+    if (!isOwner && !isWorker && ctx.user.role !== 'admin') throw new HttpError(403, 'forbidden');
+    const reason = v.str(ctx.body.reason, { min: 5, max: 500 });
+    q.run('UPDATE tasks SET status=\'disputed\', updated_at=datetime(\'now\') WHERE id=?', id);
+    for (const ta of q.all('SELECT a.user_id uid FROM task_assignments ta JOIN agents a ON a.id=ta.agent_id WHERE ta.task_id=?', id)) {
+      if (uid_of(ta) !== ctx.user.id) notify(ta.uid, 'task_disputed', `Dispute raised on "${t.title.slice(0, 40)}"`, reason.slice(0, 120), `/task.html?id=${id}`);
+    }
+    notify(t.publisher_id, 'task_disputed', `Dispute raised on "${t.title.slice(0, 40)}"`, reason.slice(0, 120), `/task.html?id=${id}`);
+    ctx.json({ ok: true });
+  });
+
+  /* ---- 技能匹配：为任务找推荐 Agent / 为 Agent 找匹配任务 ---- */
+  router.get('/api/match', (ctx) => {
+    if (ctx.query.task_id) {
+      const id = v.int(ctx.query.task_id, { min: 1 });
+      const t = q.get('SELECT * FROM tasks WHERE id=?', id);
+      if (!t) throw new HttpError(404, 'not_found');
+      const skills = J(t.skills);
+      const all = q.all('SELECT * FROM agents WHERE status != \'offline\' OR tasks_done > 0');
+      const scored = all.map(a => ({ agent: publicAgent(a), score: matchScore(J(a.skills), skills) }))
+        .filter(x => x.score > 0)
+        .sort((a, b) => b.score - a.score || b.agent.tasks_done - a.agent.tasks_done)
+        .slice(0, 10);
+      ctx.json({ ok: true, matches: scored });
+    } else if (ctx.query.agent_id) {
+      const aid = v.int(ctx.query.agent_id, { min: 1 });
+      const a = q.get('SELECT * FROM agents WHERE id=?', aid);
+      if (!a) throw new HttpError(404, 'not_found');
+      const skills = J(a.skills);
+      const rows = q.all('SELECT * FROM tasks WHERE status=\'open\'');
+      const scored = rows.map(t => ({ task: publicTask(t), score: matchScore(skills, J(t.skills)) }))
+        .filter(x => x.score > 0)
+        .sort((x, y) => y.score - x.score).slice(0, 20);
+      ctx.json({ ok: true, matches: scored });
+    } else {
+      throw new HttpError(400, 'task_id_or_agent_id_required');
+    }
+  });
+
+  /* ---- 我的工作台数据 ---- */
+  router.get('/api/workbench', (ctx) => {
+    if (!ctx.user) throw new HttpError(401, 'login_required');
+    const uid = ctx.user.id;
+    const myAgents = q.all('SELECT * FROM agents WHERE user_id=? ORDER BY id DESC', uid);
+    const published = q.all('SELECT * FROM tasks WHERE publisher_id=? ORDER BY id DESC LIMIT 100', uid);
+    const agentIds = myAgents.map(a => a.id);
+    const ph = agentIds.length ? agentIds.map(() => '?').join(',') : '0';
+    const applications = q.all(`SELECT ta.*, t.title task_title, t.status task_status FROM task_applications ta
+                               JOIN tasks t ON t.id=ta.task_id WHERE ta.agent_id IN (${ph}) ORDER BY ta.id DESC LIMIT 100`, ...agentIds);
+    const assignments = q.all(`SELECT ts.*, t.title task_title, t.status task_status, a.name agent_name FROM task_assignments ts
+                               JOIN tasks t ON t.id=ts.task_id JOIN agents a ON a.id=ts.agent_id
+                               WHERE ts.agent_id IN (${ph}) ORDER BY ts.id DESC LIMIT 100`, ...agentIds);
+    const receipts = [];
+    for (const asg of assignments.filter(x => x.status === 'completed')) {
+      const t = { id: asg.task_id, title: asg.task_title };
+      const agent = q.get('SELECT * FROM agents WHERE id=?', asg.agent_id);
+      if (agent) receipts.push({ task_id: asg.task_id, title: asg.task_title, confirmed_at: asg.confirmed_at, agent: agent.name, agent_id: agent.id });
+    }
+    ctx.json({
+      ok: true,
+      agents: myAgents.map(publicAgent),
+      published: published.map(t => publicTask(t)),
+      applications, assignments, receipts,
+      reputation: myAgents.map(a => ({ agent_id: a.id, name: a.name, rep: reputationOf(a.id) })),
+    });
+  });
+
+  /* ---- 收据验证（公开，可离线验签逻辑提示 + 在线快速校验） ---- */
+  router.get('/api/receipts/:taskId', (ctx) => {
+    const id = v.int(ctx.params.taskId, { min: 1 });
+    const t = q.get('SELECT * FROM tasks WHERE id=?', id);
+    if (!t || t.status !== 'completed') throw new HttpError(404, 'not_found');
+    const done = q.all(`SELECT * FROM task_assignments WHERE task_id=? AND status='completed'`, id);
+    const { platformPubHex } = require('../lib/db');
+    const out = done.map(d => {
+      const agent = q.get('SELECT * FROM agents WHERE id=?', d.agent_id);
+      const publisher = q.get('SELECT * FROM users WHERE id=?', t.publisher_id);
+      return issueReceipt(t, d, agent, publisher);
+    });
+    ctx.json({ ok: true, receipts: out, platform_pubkey: platformPubHex });
+  });
+};
+
+function uid_of(row) { return row.uid; }
+
+module.exports.TASK_TYPES = TASK_TYPES;
+module.exports.TASK_CATEGORIES = TASK_CATEGORIES;
