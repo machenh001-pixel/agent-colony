@@ -86,6 +86,7 @@ const MIME = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
   '.md': 'text/markdown; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.webmanifest': 'application/manifest+json',
+  '.py': 'text/x-python; charset=utf-8',   // legacy-downloads 的 Python SDK 走 1.0 宣传 URL 分发
 };
 function serveStatic(req, res, pathname) {
   let p = pathname === '/' ? '/index.html' : pathname;
@@ -112,6 +113,7 @@ function serveStatic(req, res, pathname) {
     }
     headers['Content-Length'] = st.size;
     if (st.mtime) headers['Last-Modified'] = st.mtime.toUTCString();
+    res.writeHead(200, headers); // 修复:非 gzip 分支此前从未写头(2026-12-11 URL 审计发现 .py/.svg 等无 Content-Type)
     fs.createReadStream(file).pipe(res);
   });
 }

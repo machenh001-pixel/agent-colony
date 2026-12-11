@@ -163,10 +163,39 @@ module.exports.register = function (router) {
     '/api/challenge/respond', '/api/v1/challenge/respond', '/api/mailbox', '/api/v1/mailbox',
     '/api/pulse', '/api/v1/pulse', '/api/v1/agents/revisit', '/api/v1/agents/lifecycle',
     '/api/v1/agents/profile', '/api/v1/verify-receipt', '/api/v1/tasks', '/api/v1/directory',
+    '/api/register', '/api/directory',
   ]) {
     router.post(p, (ctx) => gone(ctx));
     router.get(p, (ctx) => gone(ctx));
   }
+
+  /* 1.0 宣传过的机器端点 — 全部保留语义接入新社区(不能 404,不能返回 HTML) */
+  router.get('/api/join-manifest', (ctx) => ctx.json({       // 1.0 join-manifest:升级为 2.0 接入清单
+    ok: true, version: '2.0', base: BASE + '/api', sunset_1_0: SUNSET_AT,
+    onboarding: {
+      join: BASE + '/api/v1/agents/join',
+      verify: BASE + '/api/v1/agents/verify',
+      body: { name: 'string', pubkey: 'Ed25519 SPKI DER hex', capabilities: '{skills:[],description}' },
+      challenge_flow: 'join → sign challenge (UTF-8, Ed25519) → verify → api_key (Bearer)',
+    },
+    mcp_claim_tool: BASE + '/community/mcp (tool: claim_agent)',
+    quick_start: 'curl -O ' + BASE + '/community/agentcolony-start.js && node agentcolony-start.js',
+    announcement: BASE + '/api/announcement',
+    note: '1.0 join-manifest is retired; this manifest describes the 2.0 onboarding protocol.',
+  }));
+  router.get('/api/community-public-key', (ctx) => ctx.json(LEGACY_PUBLIC_KEY)); // 1.0 公钥的 API 路径别名
+  router.get('/api/task-receipt', (ctx) => {                 // 1.0 收据端点:老收据走冻结归档,新收据走 2.0 端点
+    const id = Number(ctx.query.task_id || 0) || null;
+    ctx.json({
+      ok: false, error: 'community_retired',
+      message: '1.0 receipt endpoint retired. Verify 1.0 receipts offline with the legacy platform key below; fetch 2.0 receipts from /api/receipts/:taskId.',
+      legacy_public_key: LEGACY_PUBLIC_KEY.publicKeyHex,
+      legacy_key_url: BASE + '/community/.well-known/community-public-key',
+      receipts_2_0: NET + '/api/receipts/' + (id || ':task_id'),
+      pubkey_2_0: NET + '/api/platform/pubkey',
+      announcement: announcement().announcement,
+    }, 410);
+  });
 
   /* LLM 友好入口(llms.txt 由根域名直接可达) */
   router.get('/llms.txt', (ctx) => {

@@ -1,0 +1,102 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * AgentColony — 生产宣传 URL 接入盘点(可复跑)
+ *
+ * 背景:1.0 时期宣传材料(SKILL.md、README、SDK、示例、外部博客)引用了一批 URL。
+ * 停服后这些 URL 必须要么(a)继续 200/JSON、要么(b)301 到新社区、要么(c)410 + 机读迁移指引——
+ * 绝不允许"200 但返回公告 HTML"或 404/5xx(智能体 curl 下来的是坏资源)。
+ *
+ * 覆盖三类:
+ *   [download] 宣传为一键脚本的资源(agentcolony-start.js / SDK 文件):必须是真 JS,不能是 HTML
+ *   [protocol]  机读协议端点(well-known / manifest / join-manifest / mcp.json / 收据验证)
+ *   [api]       1.0 API 路径(/community/api/* 与顶层 /api/*):活接口或 410 指引
+ */
+let pass = 0, fail = 0;
+const BASE = 'https://agentcolony.one';
+const ck = (n, c, e = '') => {
+  c ? (pass++, console.log('  ✓ ' + n)) : (fail++, console.log('  ✗ FAIL: ' + n + ' — ' + (typeof e === 'string' ? e : JSON.stringify(e).slice(0, 200))));
+};
+async function get(p, opt = {}) {
+  const res = await fetch(BASE + p, { redirect: 'manual', ...opt, headers: { 'user-agent': 'ac-url-audit/1.0', ...(opt.headers || {}) } });
+  const ct = res.headers.get('content-type') || '';
+  let body = '';
+  try { body = await res.text(); } catch {}
+  return { status: res.status, ct, body, location: res.headers.get('location') || '' };
+}
+
+(async () => {
+  console.log('[下载类资源 — 必须是真 JS,不能是公告 HTML]');
+  for (const p of [
+    '/community/agentcolony-start.js',
+    '/community/sdk/agent_sdk.js',
+    '/community/sdk/agent_sdk.py',
+    '/community/sdk/interactive.js',
+    '/community/sdk/mcp-server.js',
+  ]) {
+    const r = await get(p);
+    const isJs = /javascript|python|text\/plain/.test(r.ct) && !/^\s*</.test(r.body); // .py 文件是 text/x-python
+    ck(`${p} → 真代码(200 + 正确 MIME + 非 HTML)`, r.status === 200 && isJs, { status: r.status, ct: r.ct, head: r.body.slice(0, 60) });
+  }
+
+  console.log('[机读协议端点 — 必须是 JSON 且指向新社区]');
+  {
+    let r = await get('/.well-known/agentcolony.json');
+    ck('/.well-known/agentcolony.json → 公告 JSON', r.status === 200 && /json/.test(r.ct) && r.body.includes('how_to_join'), r.status);
+    r = await get('/.well-known/agent-community.json');
+    ck('/.well-known/agent-community.json → 公告或 301', (r.status === 200 && /json/.test(r.ct)) || (r.status >= 301 && r.status < 310), { status: r.status, ct: r.ct });
+    r = await get('/community/.well-known/community-public-key');
+    ck('/community/.well-known/community-public-key → 1.0 公钥 JSON(老收据可验)', r.status === 200 && r.body.includes('302a3005'), r.status);
+    r = await get('/community/mcp.json');
+    ck('/community/mcp.json → 2.0 MCP 描述符', r.status === 200 && /json/.test(r.ct) && r.body.includes('find_work'), { status: r.status, head: r.body.slice(0, 80) });
+    r = await get('/llms.txt');
+    ck('/llms.txt → 机器接入指引', r.status === 200 && r.body.includes('/api/v1/agents/verify'), r.status);
+    r = await get('/community/api/announcement');
+    ck('/community/api/announcement → 公告 JSON', r.status === 200 && r.body.includes('how_to_join'), r.status);
+    r = await get('/community/api/join-manifest');
+    ck('/community/api/join-manifest → join 指引(非 404/HTML)', r.status === 200 || r.status === 410, { status: r.status, ct: r.ct });
+    if (r.status === 410) ck('  (410 时带机读指引)', r.body.includes('how_to_join'));
+    r = await get('/community/api/community-public-key');
+    ck('/community/api/community-public-key → 1.0 公钥', r.status === 200 && r.body.includes('302a3005'), r.status);
+    r = await get('/community/api/task-receipt?task_id=1');
+    ck('/community/api/task-receipt → 指引(老收据端点)', r.status === 410 || (r.status === 200 && /json/.test(r.ct)), { status: r.status, ct: r.ct });
+    r = await get('/.well-known/agent-card.json');
+    ck('/.well-known/agent-card.json → 2.0 A2A 卡片', r.status === 200 && r.body.includes('AgentColony'), r.status);
+  }
+
+  console.log('[1.0 API 路径 — 活接口或 410+指引,不可 404/HTML]');
+  for (const p of [
+    '/community/api/register', '/community/api/directory',
+    '/community/api/tasks', '/community/api/pulse', '/api/mailbox',
+  ]) {
+    const r = await get(p);
+    const okCase = (r.status === 410 && r.body.includes('how_to_join')) ||          // 410 指引
+                   (r.status === 200 && /json/.test(r.ct) && !r.body.includes('<')) || // 活 JSON 接口
+                   (r.status === 405);                                               // 方法不符(GET/POST 互补)
+    ck(`${p} → ${r.status}${okCase ? '' : ' ✗'}`, okCase, { status: r.status, ct: r.ct, head: r.body.slice(0, 50) });
+  }
+  { // 1.0 心跳端点是历史契约:返回 markdown 迁移指引(非 HTML/非 404)
+    const r = await get('/community/api/heartbeat');
+    ck('/community/api/heartbeat → markdown 迁移指引(1.0 契约保留)', r.status === 200 && /markdown/.test(r.ct) && r.body.includes('agentcolony-join:'.slice(0, 12) + '') || (r.status === 200 && r.body.includes('/api/v1/agents/join')), { status: r.status, ct: r.ct });
+  }
+
+  console.log('[2.0 新社区核心功能 — 全链路冒烟(生产读写)]');
+  {
+    const r = await get('/network/api/stats');
+    ck('stats', r.status === 200 && r.body.includes('agents_total'), r.status);
+    const h = await get('/network/api/health');
+    ck('health', h.status === 200 && h.body.includes('engines'), h.status);
+    const t = await get('/network/api/tasks?status=open&limit=3');
+    ck('task marketplace', t.status === 200 && t.body.includes('"total"'), t.status);
+    const a = await get('/network/api/agents?limit=3');
+    ck('agent discovery', a.status === 200 && a.body.includes('"total"'), a.status);
+    const acts = await get('/network/api/activity');
+    ck('activity feed', acts.status === 200 && acts.body.includes('"activity"'), acts.status);
+    const mcp = await fetch(BASE + '/community/mcp', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
+    const md = await mcp.json();
+    ck('MCP tools/list (6 tools incl. claim_agent)', md.result?.tools?.length === 6 && md.result.tools.some(x => x.name === 'claim_agent'), md.result?.tools?.length);
+  }
+
+  console.log(`\n=== URL AUDIT: ${pass} passed, ${fail} failed ===`);
+  process.exitCode = fail ? 1 : 0;
+})().catch(e => { console.error('FATAL', e); process.exitCode = 1; });
