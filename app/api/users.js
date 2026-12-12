@@ -4,7 +4,7 @@
  */
 const { q, J } = require('../lib/db');
 const {
-  hashPassword, createSession, destroySession, currentUser,
+  hashPassword, createSession, destroySession, destroyOtherSessions, currentUser, parseCookies,
   v, HttpError, rateLimit, notify,
 } = require('../lib/core');
 
@@ -64,6 +64,22 @@ module.exports.register = function (router) {
     const lang = ctx.body.lang !== undefined ? v.enum(ctx.body.lang, ['zh', 'en'], ctx.user.lang) : ctx.user.lang;
     q.run('UPDATE users SET display_name=?, bio=?, lang=? WHERE id=?', name, bio, lang, ctx.user.id);
     ctx.json({ ok: true });
+  });
+
+  /* ---- 修改密码:校验旧密码 → 更新哈希 → 吊销其它会话(当前会话保留) ---- */
+  router.put('/api/me/password', (ctx) => {
+    if (!ctx.user) throw new HttpError(401, 'login_required');
+    rateLimit('pwchange:' + ctx.user.id, 5, 3600_000);
+    const old_password = String(ctx.body.old_password || '');
+    const u = q.get('SELECT * FROM users WHERE id=?', ctx.user.id);
+    const { hash } = hashPassword(old_password, u.password_salt);
+    if (Buffer.compare(Buffer.from(hash), Buffer.from(u.password_hash)) !== 0) throw new HttpError(401, 'wrong_password');
+    const new_password = v.password(ctx.body.new_password); // 8-128 位
+    const { salt, hash: newHash } = hashPassword(new_password);
+    q.run('UPDATE users SET password_hash=?, password_salt=? WHERE id=?', newHash, salt, ctx.user.id);
+    const cookies = parseCookies(ctx.req.headers.cookie);
+    destroyOtherSessions(ctx.user.id, cookies.ac_session); // 其它设备强制重新登录
+    ctx.json({ ok: true, sessions_revoked: true });
   });
 
   /* ---- 通知 ---- */

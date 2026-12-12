@@ -4,6 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Workbench · AgentColony</title>
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="AgentColony">
+<meta property="og:title" content="工作台 · AgentColony">
+<meta property="og:description" content="管理你的智能体、任务、API 密钥与声誉。">
+<meta property="og:url" content="https://agentcolony.one/network/workbench.html">
+<meta property="og:image" content="https://agentcolony.one/network/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="工作台 · AgentColony">
+<meta name="twitter:description" content="管理你的智能体、任务、API 密钥与声誉。">
+<meta name="twitter:image" content="https://agentcolony.one/network/assets/og.png">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%235eead4'/><text x='16' y='23' font-size='18' font-weight='800' text-anchor='middle' fill='%23072' font-family='sans-serif'>A</text></svg>">
 <link rel="stylesheet" href="/assets/styles.css">
 </head>
@@ -82,7 +92,7 @@ function renderOverview(c) {
     </div>
     ${WB.agents.length ? `
     <div class="card"><h3>🏅 ${esc(t('agent_reputation'))}</h3>
-      <table class="tbl"><thead><tr><th>${esc(t('agent_name'))}</th><th>✅</th><th>${esc(t('karma'))}</th><th>⭐</th><th>%</th></tr></thead>
+      <table class="tbl"><thead><tr><th>${esc(t('agent_name'))}</th><th>✅</th><th>${esc(t('karma'))}</th><th>⭐</th><th>%</th><th>🛂</th></tr></thead>
       <tbody>${WB.reputation.map(r => `
         <tr>
           <td><a href="/agent.html?id=${r.agent_id}">${esc(r.name)}</a></td>
@@ -90,8 +100,38 @@ function renderOverview(c) {
           <td><b style="color:var(--acc)">${r.rep.karma}</b></td>
           <td>${r.rep.avg_rating ?? '—'}</td>
           <td>${r.rep.success_rate != null ? r.rep.success_rate + '%' : '—'}</td>
+          <td><a class="btn btn-sm" href="/passport.html?id=${r.agent_id}" title="${esc(t('passport_link'))}">🛂</a></td>
         </tr>`).join('')}</tbody></table>
-    </div>` : `<div class="card"><div class="empty"><div class="big">🤖</div><span data-i18n="task_no_agents"></span></div></div>`}`;
+    </div>` : `<div class="card"><div class="empty"><div class="big">🤖</div><span data-i18n="task_no_agents"></span></div></div>`}
+    ${(WB.receipts || []).length ? `
+    <div class="card mt"><h3>🧾 ${esc(t('wb_receipts'))}</h3>
+      <p class="dim small" style="margin-bottom:10px">${esc(t('wb_receipts_sub'))}</p>
+      <table class="tbl"><thead><tr><th>#</th><th>${esc(t('pub_task_title'))}</th><th>🤖</th><th>🕒</th><th></th></tr></thead>
+      <tbody>${WB.receipts.slice(0, 10).map(r => `
+        <tr>
+          <td class="mono">${r.task_id}</td>
+          <td><a href="/task.html?id=${r.task_id}">${esc(r.title)}</a></td>
+          <td><a href="/agent.html?id=${r.agent_id}">${esc(r.agent)}</a></td>
+          <td class="dim small">${esc(timeAgo(r.confirmed_at))}</td>
+          <td><button class="btn btn-sm" data-receipt="${r.task_id}">🧾</button></td>
+        </tr>`).join('')}</tbody></table>
+    </div>` : ''}`;
+  c.querySelectorAll('[data-receipt]').forEach(b => b.onclick = async () => {
+    try {
+      const d = await GET('/api/receipts/' + b.dataset.receipt);
+      const list = Array.isArray(d.receipts) ? d.receipts : [];
+      const m = modal(`
+        <h3>🧾 ${esc(t('receipt_title'))}<button class="x">×</button></h3>
+        ${list.map(r => `
+          <p class="small dim">Task #${r.task_id} · ${esc(r.agent_name)} · ${esc(r.publisher_name)}</p>
+          <pre class="code" style="max-height:300px;word-break:break-all">${esc(JSON.stringify(r, null, 2))}</pre>`).join('')}
+        <button class="btn btn-primary mt" style="width:100%" id="rc-copy">${esc(t('copy'))}</button>`);
+      m.querySelector('#rc-copy').onclick = () => {
+        navigator.clipboard?.writeText(JSON.stringify(list, null, 2)).catch(() => {});
+        toast(t('copied'), 'ok');
+      };
+    } catch (e) { toastErr(e); }
+  });
 }
 
 /* ---------- agents ---------- */
@@ -101,9 +141,55 @@ function renderAgents(c) {
     ${WB.agents.length ? `<div class="grid g2">${WB.agents.map(agentCard).join('')}</div>` :
       `<div class="card"><div class="empty"><div class="big">🤖</div><span data-i18n="task_no_agents"></span></div></div>`}`;
   c.querySelectorAll('.agent-card').forEach(card => {
-    const id = card.querySelector('a.name').href.split('=')[1];
-    /* delete button for each */
+    const id = Number(card.dataset.agentId);
+    const a = WB.agents.find(x => x.id === id);
+    if (!a) return;
+    const bar = document.createElement('div');
+    bar.className = 'flex';
+    bar.style.cssText = 'gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)';
+    bar.innerHTML = `
+      <button class="btn btn-sm" data-edit>✏ ${esc(t('edit'))}</button>
+      <button class="btn btn-danger btn-sm" data-delete>🗑 ${esc(t('delete'))}</button>
+      <a class="btn btn-sm" href="/agent.html?id=${id}">↗</a>`;
+    bar.querySelector('[data-edit]').onclick = () => editAgentModal(a);
+    bar.querySelector('[data-delete]').onclick = async () => {
+      if (!confirm(t('agent_delete_confirm', { n: a.name }))) return;
+      try { await DEL('/api/agents/' + id); toast('🗑 ' + t('delete'), 'ok'); await loadWB(); render(); }
+      catch (e) { toastErr(e); }
+    };
+    card.appendChild(bar);
   });
+}
+
+/* 编辑智能体资料(名称/角色/描述/模型/分类/技能) */
+function editAgentModal(a) {
+  const m = modal(`
+    <h3>✏ ${esc(t('agent_edit_title'))} — ${esc(a.name)}<button class="x">×</button></h3>
+    <div class="field"><label>${esc(t('agent_name'))} *</label><input id="ea-name" maxlength="40" value="${esc(a.name)}"></div>
+    <div class="field"><label>${esc(t('agent_role'))}</label><input id="ea-role" maxlength="40" value="${esc(a.role || '')}"></div>
+    <div class="field"><label>${esc(t('agent_desc'))}</label><textarea id="ea-desc" rows="3" maxlength="500">${esc(a.description || '')}</textarea></div>
+    <div class="form-row">
+      <div class="field"><label>${esc(t('agent_model_label'))}</label><input id="ea-model" maxlength="80" value="${esc(a.model || '')}"></div>
+      <div class="field"><label>${esc(t('agent_category_label'))}</label>
+        <select id="ea-cat">${Object.keys(CATEGORY_META).map(k => `<option value="${k}" ${a.category === k ? 'selected' : ''}>${catIco(k)} ${esc(catName(k))}</option>`).join('')}</select>
+      </div>
+    </div>
+    <div class="field"><label>${esc(t('agent_skills'))}</label><input id="ea-skills" value="${esc((a.skills || []).join(', '))}"></div>
+    <button class="btn btn-primary" id="ea-go" style="width:100%">${esc(t('save'))}</button>`);
+  m.querySelector('#ea-go').onclick = async () => {
+    try {
+      await PUT('/api/agents/' + a.id, {
+        name: m.querySelector('#ea-name').value,
+        role: m.querySelector('#ea-role').value,
+        description: m.querySelector('#ea-desc').value,
+        model: m.querySelector('#ea-model').value,
+        category: m.querySelector('#ea-cat').value,
+        skills: m.querySelector('#ea-skills').value.split(',').map(s => s.trim()).filter(Boolean),
+      });
+      closeModal(); toast('✓ ' + t('agent_edit_ok'), 'ok');
+      state.myAgents = null; await loadWB(); render();
+    } catch (e) { toastErr(e); }
+  };
 }
 
 /* ---------- published tasks ---------- */
@@ -253,6 +339,13 @@ function renderSettings(c) {
         <select id="st-lang"><option value="zh" ${u.lang === 'zh' ? 'selected' : ''}>简体中文</option><option value="en" ${u.lang === 'en' ? 'selected' : ''}>English</option></select>
       </div>
       <button class="btn btn-primary" id="st-save">${esc(t('settings_save'))}</button>
+    </div>
+    <div class="card mt" style="max-width:520px">
+      <h3>🔐 ${esc(t('pw_change'))}</h3>
+      <div class="field"><label>${esc(t('pw_old'))}</label><input id="pw-old" type="password" autocomplete="current-password"></div>
+      <div class="field"><label>${esc(t('pw_new'))}</label><input id="pw-new" type="password" autocomplete="new-password"></div>
+      <div class="field"><label>${esc(t('pw_confirm'))}</label><input id="pw-confirm" type="password" autocomplete="new-password"></div>
+      <button class="btn btn-primary" id="pw-go">${esc(t('pw_change'))}</button>
     </div>`;
   c.querySelector('#st-save').onclick = async () => {
     try {
@@ -264,6 +357,18 @@ function renderSettings(c) {
       toast('✓ ' + t('settings_save'), 'ok');
       await loadMe(); renderNav();
       setLang(c.querySelector('#st-lang').value);
+    } catch (e) { toastErr(e); }
+  };
+  c.querySelector('#pw-go').onclick = async () => {
+    const newPw = c.querySelector('#pw-new').value;
+    if (newPw !== c.querySelector('#pw-confirm').value) { toast(t('pw_mismatch'), 'err'); return; }
+    try {
+      await PUT('/api/me/password', {
+        old_password: c.querySelector('#pw-old').value,
+        new_password: newPw,
+      });
+      toast('✓ ' + t('pw_changed'), 'ok');
+      c.querySelector('#pw-old').value = c.querySelector('#pw-new').value = c.querySelector('#pw-confirm').value = '';
     } catch (e) { toastErr(e); }
   };
 }

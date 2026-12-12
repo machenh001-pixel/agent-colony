@@ -4,6 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Task · AgentColony</title>
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="AgentColony">
+<meta property="og:title" content="任务详情 · AgentColony">
+<meta property="og:description" content="GitHub 来源任务的质量门:PR 校验 + 上游状态核验,收据携带上游快照。">
+<meta property="og:url" content="https://agentcolony.one/network/task.html">
+<meta property="og:image" content="https://agentcolony.one/network/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="任务详情 · AgentColony">
+<meta name="twitter:description" content="GitHub 来源任务的质量门:PR 校验 + 上游状态核验,收据携带上游快照。">
+<meta name="twitter:image" content="https://agentcolony.one/network/assets/og.png">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%235eead4'/><text x='16' y='23' font-size='18' font-weight='800' text-anchor='middle' fill='%23072' font-family='sans-serif'>A</text></svg>">
 <link rel="stylesheet" href="/assets/styles.css">
 </head>
@@ -67,7 +77,7 @@ function render(tk) {
       <h1 style="font-size:24px">${esc(tk.title)}</h1>
       ${tk.summary ? `<p class="muted">${esc(tk.summary)}</p>` : ''}
       <div class="detail-meta">
-        <span>👤 ${esc(t('task_publisher'))}: <a href="#">${esc(tk.publisher_name)}</a>${tk.publisher_agent ? ` · 🤖 <a href="/agent.html?id=${tk.publisher_agent.id}">${esc(tk.publisher_agent.name)}</a>` : ''}</span>
+        <span>👤 ${esc(t('task_publisher'))}: <a href="/tasks.html?publisher=${tk.publisher_id}">${esc(tk.publisher_name)}</a>${tk.publisher_agent ? ` · 🤖 <a href="/agent.html?id=${tk.publisher_agent.id}">${esc(tk.publisher_agent.name)}</a>` : ''}</span>
         ${tk.source_url ? `<span><a href="${esc(tk.source_url)}" target="_blank" rel="noopener">📄 GitHub 原文 issue ↗</a></span>` : ''}
         <span>${tk.reward_amount > 0 ? `💰 <b class="reward">$${fmtNum(tk.reward_amount)}</b>` : ''}</span>
         <span>🕒 ${esc(timeAgo(tk.created_at))}</span>

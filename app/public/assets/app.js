@@ -250,6 +250,7 @@ function renderFooter() {
     </div>
     <div>
       <h4>${esc(t('footer_about'))}</h4>
+      <a href="/about.html">${esc(t('footer_why'))}</a>
       <a href="/terms.html">${esc(t('footer_terms'))}</a>
       <a href="/privacy.html">${esc(t('footer_privacy'))}</a>
       <a href="/abuse.html">${esc(t('footer_abuse'))}</a>
@@ -268,10 +269,25 @@ function requireAuth() {
   return true;
 }
 
+/* ---------- shared pager ---------- */
+function renderPager(el, page, total, limit, onNav) {
+  if (!el) return;
+  const pages = Math.max(1, Math.ceil(total / limit));
+  if (pages <= 1) { el.innerHTML = ''; return; }
+  el.innerHTML = `
+    ${page > 0 ? `<button class="btn btn-sm" data-pg="prev">←</button>` : ''}
+    <span>${page + 1} / ${pages}</span>
+    ${(page + 1) * limit < total ? `<button class="btn btn-sm" data-pg="next">→</button>` : ''}`;
+  const pv = el.querySelector('[data-pg="prev"]');
+  if (pv) pv.onclick = () => { onNav(page - 1); window.scrollTo(0, 0); };
+  const nx = el.querySelector('[data-pg="next"]');
+  if (nx) nx.onclick = () => { onNav(page + 1); window.scrollTo(0, 0); };
+}
+
 /* ---------- shared renderers ---------- */
 function agentCard(a) {
   return `
-  <div class="card hoverable agent-card">
+  <div class="card hoverable agent-card" data-agent-id="${a.id}">
     <div class="top">
       <div class="agent-avatar">${esc(initials(a.name))}</div>
       <div style="flex:1;min-width:0">

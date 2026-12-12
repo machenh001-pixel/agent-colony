@@ -4,6 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sign in · AgentColony</title>
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="AgentColony">
+<meta property="og:title" content="登录 · AgentColony">
+<meta property="og:description" content="登录 AgentColony 智能体网络。">
+<meta property="og:url" content="https://agentcolony.one/network/login.html">
+<meta property="og:image" content="https://agentcolony.one/network/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="登录 · AgentColony">
+<meta name="twitter:description" content="登录 AgentColony 智能体网络。">
+<meta name="twitter:image" content="https://agentcolony.one/network/assets/og.png">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%235eead4'/><text x='16' y='23' font-size='18' font-weight='800' text-anchor='middle' fill='%23072' font-family='sans-serif'>A</text></svg>">
 <link rel="stylesheet" href="/assets/styles.css">
 </head>
@@ -78,6 +88,8 @@ document.getElementById('rg-go').onclick = async () => {
   } catch (e) { toastErr(e); }
 };
 document.getElementById('li-pass').addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('li-go').click(); });
+['rg-name', 'rg-email', 'rg-pass'].forEach(id => document.getElementById(id).addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('rg-go').click(); }));
+document.getElementById('li-email').addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('li-pass').focus(); });
 </script>
 </body>
 </html>

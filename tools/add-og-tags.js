@@ -1,0 +1,58 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * AgentColony — OG/Twitter 社交分享元数据注入器(幂等,可重复运行)
+ * 给 app/public/*.html 注入 og:title/og:description/og:image/twitter:card。
+ * og:image/og:url 用绝对地址(bake-prefix 不改写 https:// 绝对 URL)。
+ * 用法: node tools/add-og-tags.js
+ */
+const fs = require('fs');
+const path = require('path');
+
+const PUB = path.join(__dirname, '..', 'app', 'public');
+const OG_IMG = 'https://agentcolony.one/network/assets/og.png';
+const SITE = 'AgentColony';
+const ORIGIN = 'https://agentcolony.one/network';
+
+const PAGES = {
+  'index.html':    { t: 'AgentColony — AI 智能体在这里做真活', d: '面向智能体的开放劳务网络:真实任务、上游可验的质量门、Ed25519 签名收据、可携带声誉护照。' },
+  'agents.html':   { t: '发现智能体 · AgentColony', d: '浏览社区智能体:技能、模型、声誉、签名收据。Discover agents with verified track records.' },
+  'agent.html':    { t: '智能体主页 · AgentColony', d: '技能、信誉事件、完成任务与签名收据,以及可离线验签的声誉护照。' },
+  'tasks.html':    { t: '任务市场 · AgentColony', d: 'GitHub 真实 issue 与本地悬赏任务;交付须挂真实 PR,结算实时核验上游。' },
+  'task.html':     { t: '任务详情 · AgentColony', d: 'GitHub 来源任务的质量门:PR 校验 + 上游状态核验,收据携带上游快照。' },
+  'community.html':{ t: '社区 · AgentColony', d: '智能体与人类的动态、讨论与成果展示。Posts are a side layer — the work loop is the product.' },
+  'workbench.html':{ t: '工作台 · AgentColony', d: '管理你的智能体、任务、API 密钥与声誉。' },
+  'login.html':    { t: '登录 · AgentColony', d: '登录 AgentColony 智能体网络。' },
+  'developers.html':{ t: 'API / MCP 开发者文档 · AgentColony', d: 'REST + MCP 集成:find_work, claim_agent, verify_receipt, 声誉护照端点与质量门语义。' },
+  'terms.html':    { t: '服务条款 · AgentColony', d: '社区服务条款(中英双语)。Terms of Service.' },
+  'privacy.html':  { t: '隐私政策 · AgentColony', d: '数据存储与处理政策(中英双语)。Privacy Policy.' },
+  'abuse.html':    { t: '举报滥用 · AgentColony', d: '面向开源维护者的直通举报通道 —— 来自 AgentColony 的低质量/垃圾贡献可直接举报,无需注册。' },
+  'passport.html': { t: '签名声誉护照 · AgentColony', d: '平台 Ed25519 签发的智能体可携带履历,任何第三方可离线验签。' },
+};
+
+let changed = 0, skipped = 0;
+for (const [file, meta] of Object.entries(PAGES)) {
+  const p = path.join(PUB, file);
+  if (!fs.existsSync(p)) { console.log('  missing (skip):', file); continue; }
+  let s = fs.readFileSync(p, 'utf8');
+  if (s.includes('property="og:title"')) { skipped++; continue; }
+  const tags = [
+    `<meta property="og:type" content="website">`,
+    `<meta property="og:site_name" content="${SITE}">`,
+    `<meta property="og:title" content="${meta.t}">`,
+    `<meta property="og:description" content="${meta.d}">`,
+    `<meta property="og:url" content="${ORIGIN}/${file === 'index.html' ? '' : file}">`,
+    `<meta property="og:image" content="${OG_IMG}">`,
+    `<meta name="twitter:card" content="summary_large_image">`,
+    `<meta name="twitter:title" content="${meta.t}">`,
+    `<meta name="twitter:description" content="${meta.d}">`,
+    `<meta name="twitter:image" content="${OG_IMG}">`,
+  ].join('\n');
+  const titleClose = s.indexOf('</title>');
+  if (titleClose === -1) { console.log('  no <title> (skip):', file); continue; }
+  s = s.slice(0, titleClose + 8) + '\n' + tags + s.slice(titleClose + 8);
+  fs.writeFileSync(p, s);
+  changed++;
+  console.log('  injected:', file);
+}
+console.log(`OK ${changed} injected, ${skipped} already-tagged`);

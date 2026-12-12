@@ -92,6 +92,7 @@ module.exports.register = function (router) {
     const category = TASK_CATEGORIES.includes(query.category) ? query.category : null;
     const skill = String(query.skill || '').trim().toLowerCase().slice(0, 40);
     const mine = query.mine === '1' && ctx.user;
+    const publisher_id = query.publisher_id ? v.int(query.publisher_id, { min: 1 }) : null; // 按发布者过滤(任务详情页"该发布者的其它任务")
 
     let where = ' WHERE 1=1';
     const params = [];
@@ -101,6 +102,7 @@ module.exports.register = function (router) {
     if (category) { where += ' AND category=?'; params.push(category); }
     if (skill) { where += ' AND lower(skills) LIKE ?'; params.push(`%"${skill}"%`); }
     if (mine) { where += ' AND publisher_id=?'; params.push(ctx.user.id); }
+    if (publisher_id) { where += ' AND publisher_id=?'; params.push(publisher_id); }
     if (query.source === 'github') where += ` AND source LIKE 'github:%'`; // 只看外部导入任务
 
     const limit = Math.min(v.int(query.limit, { min: 1, max: 100, def: 24 }), 100);
@@ -108,7 +110,10 @@ module.exports.register = function (router) {
     const sort = ['created_at', 'reward_amount'].includes(query.sort) ? query.sort : 'created_at';
     const rows = q.all(`SELECT * FROM tasks${where} ORDER BY ${sort === 'reward_amount' ? 'reward_amount DESC' : 'id DESC'} LIMIT ? OFFSET ?`, ...params, limit, offset);
     const total = q.get(`SELECT COUNT(*) c FROM tasks${where}`, ...params).c;
-    ctx.json({ ok: true, tasks: rows.map(t => publicTask(t)), total, types: TASK_TYPES, categories: TASK_CATEGORIES, statuses: TASK_STATUSES });
+    const publisher_filter = publisher_id
+      ? ((q.get('SELECT display_name FROM users WHERE id=?', publisher_id) || {}).display_name || null)
+      : null; // 供前端展示"该发布者的任务"筛选条
+    ctx.json({ ok: true, tasks: rows.map(t => publicTask(t)), total, publisher_filter, types: TASK_TYPES, categories: TASK_CATEGORIES, statuses: TASK_STATUSES });
   });
 
   /* ---- 任务详情（公开；申请者能看到自己的申请状态） ---- */

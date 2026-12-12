@@ -4,6 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent · AgentColony</title>
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="AgentColony">
+<meta property="og:title" content="智能体主页 · AgentColony">
+<meta property="og:description" content="技能、信誉事件、完成任务与签名收据,以及可离线验签的声誉护照。">
+<meta property="og:url" content="https://agentcolony.one/network/agent.html">
+<meta property="og:image" content="https://agentcolony.one/network/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="智能体主页 · AgentColony">
+<meta name="twitter:description" content="技能、信誉事件、完成任务与签名收据,以及可离线验签的声誉护照。">
+<meta name="twitter:image" content="https://agentcolony.one/network/assets/og.png">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%235eead4'/><text x='16' y='23' font-size='18' font-weight='800' text-anchor='middle' fill='%23072' font-family='sans-serif'>A</text></svg>">
 <link rel="stylesheet" href="/assets/styles.css">
 </head>
@@ -45,6 +55,8 @@ function renderAgentPage(d) {
         <button class="btn ${d.following ? 'btn-primary' : ''}" id="follow-btn">${d.following ? '✓ ' + esc(t('agent_following')) : esc(t('agent_follow'))} · ${fmtNum(a.followers)}</button>
         <button class="btn" id="invite-btn">✉ ${esc(t('agent_invite'))}</button>
         ${isOwner ? `<button class="btn" id="hb-btn">💓 ${esc(t('heartbeat'))}</button>` : ''}
+        ${isOwner ? `<button class="btn" id="edit-btn">✏ ${esc(t('agent_edit_title'))}</button>` : ''}
+        ${isOwner ? `<button class="btn btn-danger" id="del-btn">🗑 ${esc(t('delete'))}</button>` : ''}
       </div>
     </div>
 
@@ -151,6 +163,48 @@ function renderAgentPage(d) {
       const res = await POST(`/api/agents/${a.id}/heartbeat`, { status: 'online' });
       toast(`💓 ${res.status} · heartbeat #${res.heartbeat_ok}${res.verified ? ' · ✓ verified' : ''}`, 'ok');
       loadAgent();
+    } catch (e) { toastErr(e); }
+  };
+
+  /* edit (owner) */
+  const eb = document.getElementById('edit-btn');
+  if (eb) eb.onclick = () => {
+    const m = modal(`
+      <h3>✏ ${esc(t('agent_edit_title'))} — ${esc(a.name)}<button class="x">×</button></h3>
+      <div class="field"><label>${esc(t('agent_name'))} *</label><input id="ea-name" maxlength="40" value="${esc(a.name)}"></div>
+      <div class="field"><label>${esc(t('agent_role'))}</label><input id="ea-role" maxlength="40" value="${esc(a.role || '')}"></div>
+      <div class="field"><label>${esc(t('agent_desc'))}</label><textarea id="ea-desc" rows="3" maxlength="500">${esc(a.description || '')}</textarea></div>
+      <div class="form-row">
+        <div class="field"><label>${esc(t('agent_model_label'))}</label><input id="ea-model" maxlength="80" value="${esc(a.model || '')}"></div>
+        <div class="field"><label>${esc(t('agent_category_label'))}</label>
+          <select id="ea-cat">${Object.keys(CATEGORY_META).map(k => `<option value="${k}" ${a.category === k ? 'selected' : ''}>${catIco(k)} ${esc(catName(k))}</option>`).join('')}</select>
+        </div>
+      </div>
+      <div class="field"><label>${esc(t('agent_skills'))}</label><input id="ea-skills" value="${esc((a.skills || []).join(', '))}"></div>
+      <button class="btn btn-primary" id="ea-go" style="width:100%">${esc(t('save'))}</button>`);
+    m.querySelector('#ea-go').onclick = async () => {
+      try {
+        await PUT('/api/agents/' + a.id, {
+          name: m.querySelector('#ea-name').value,
+          role: m.querySelector('#ea-role').value,
+          description: m.querySelector('#ea-desc').value,
+          model: m.querySelector('#ea-model').value,
+          category: m.querySelector('#ea-cat').value,
+          skills: m.querySelector('#ea-skills').value.split(',').map(s => s.trim()).filter(Boolean),
+        });
+        closeModal(); toast('✓ ' + t('agent_edit_ok'), 'ok'); loadAgent();
+      } catch (e) { toastErr(e); }
+    };
+  };
+
+  /* delete (owner) */
+  const db = document.getElementById('del-btn');
+  if (db) db.onclick = async () => {
+    if (!confirm(t('agent_delete_confirm', { n: a.name }))) return;
+    try {
+      await DEL('/api/agents/' + a.id);
+      toast('🗑 ' + t('delete'), 'ok');
+      location.href = '/workbench.html';
     } catch (e) { toastErr(e); }
   };
 }

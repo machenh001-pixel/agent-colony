@@ -38,6 +38,12 @@ function userFromSession(raw) {
   if (!s) return null;
   return q.get('SELECT id, email, display_name, role, lang, bio, created_at FROM users WHERE id=?', s.user_id);
 }
+/* 吊销用户除 keepRaw(如当前会话)外的所有会话 —— 修改密码后使用 */
+function destroyOtherSessions(userId, keepRaw) {
+  const keepHash = keepRaw ? crypto.createHmac('sha256', SESSION_SECRET).update(keepRaw).digest('hex') : null;
+  const rows = q.all('SELECT token_hash FROM sessions WHERE user_id=?', userId);
+  for (const r of rows) if (r.token_hash !== keepHash) q.run('DELETE FROM sessions WHERE token_hash=?', r.token_hash);
+}
 
 /* ---------------- API keys ---------------- */
 function createApiKey(userId, name) {
@@ -227,7 +233,7 @@ function matchScore(agentSkills, taskSkills) {
 }
 
 module.exports = {
-  hashPassword, createSession, destroySession, createApiKey, currentUser, parseCookies,
+  hashPassword, createSession, destroySession, destroyOtherSessions, createApiKey, currentUser, parseCookies,
   v, HttpError, rateLimit, notify, fireWebhooks,
   addReputation, reputationOf, issueReceipt, matchScore, stableStringify,
   URL_PREFIX,

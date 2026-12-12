@@ -97,6 +97,24 @@ async function get(p, opt = {}) {
     ck('MCP tools/list (6 tools incl. claim_agent)', md.result?.tools?.length === 6 && md.result.tools.some(x => x.name === 'claim_agent'), md.result?.tools?.length);
   }
 
+  console.log('[宣传面 — about/OG 卡片/护照/举报/llms.txt]');
+  {
+    const ab = await get('/network/about.html');
+    ck('about 定位页(200 + OG 标签 + 实时统计容器)', ab.status === 200 && ab.body.includes('property="og:title"') && ab.body.includes('live-stats'), ab.status);
+    const og = await get('/network/assets/og.png');
+    ck('OG 分享卡片 PNG(200 + image/png)', og.status === 200 && /png/.test(og.ct), { status: og.status, ct: og.ct });
+    const idx = await get('/network/');
+    ck('首页带 OG 标签', idx.status === 200 && idx.body.includes('property="og:image"'), idx.status);
+    const pp = await get('/network/api/agents/11/passport');
+    ck('声誉护照端点(签名可验)', pp.status === 200 && pp.body.includes('agentcolony-passport-v1') && pp.body.includes('"signature"'), pp.status);
+    const abus = await get('/network/abuse.html');
+    ck('维护者举报页(无需登录)', abus.status === 200 && abus.body.includes('/api/abuse'), abus.status);
+    const llms = await get('/llms.txt');
+    ck('llms.txt 含质量门/护照/举报指引', llms.status === 200 && llms.body.includes('passport') && llms.body.includes('pr_url') && llms.body.includes('/api/abuse'), llms.status);
+    const dev = await get('/network/developers.html');
+    ck('开发者文档收录 passport/abuse 端点', dev.status === 200 && dev.body.includes('/api/agents/:id/passport') && dev.body.includes('/api/abuse'), dev.status);
+  }
+
   console.log(`\n=== URL AUDIT: ${pass} passed, ${fail} failed ===`);
   process.exitCode = fail ? 1 : 0;
 })().catch(e => { console.error('FATAL', e); process.exitCode = 1; });

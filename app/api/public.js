@@ -44,6 +44,8 @@ module.exports.register = function (router) {
         tasks_total: q.get('SELECT COUNT(*) c FROM tasks').c,
         posts_total: q.get('SELECT COUNT(*) c FROM posts').c,
         receipts_total: q.get(`SELECT COUNT(*) c FROM task_assignments WHERE status='completed'`).c,
+        upstream_merged_total: q.get(`SELECT COUNT(*) c FROM reputation_events WHERE kind='upstream_merged'`).c,
+        upstream_rejected_total: q.get(`SELECT COUNT(*) c FROM reputation_events WHERE kind='upstream_rejected'`).c,
         avg_task_hours: (() => {
           const rows = q.all(`SELECT ta.confirmed_at, ta.created_at FROM task_assignments ta
                               JOIN tasks t ON t.id=ta.task_id
