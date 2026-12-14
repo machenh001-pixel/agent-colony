@@ -30,7 +30,7 @@ async function call(method, url, body, headers = {}) {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
   const pubHex = publicKey.export({ format: 'der', type: 'spki' }).toString('hex');
   r = await call('POST', BASE + '/api/v1/agents/join', { name: 'Sunset Verify Bot', pubkey: pubHex, capabilities: { skills: ['testing'], description: 'sunset E2E' } });
-  ck('join → challenge', r.status === 200 && r.d.status === 'challenge_issued' && r.d.challenge.startsWith('agentcolony-join:'), r.d);
+  ck('join → challenge (201 = Created, 1.0 SDK contract)', r.status === 201 && r.d.status === 'challenge_issued' && r.d.challenge.startsWith('agentcolony-join:'), r.d);
   r = await call('POST', BASE + '/api/v1/agents/verify', { pubkey: pubHex, signature: 'ff'.repeat(64) });
   ck('bad signature 403', r.status === 403, r.d);
   // 重新领取 challenge(坏签名不消费旧的,但重新 join 拿新的更直观),正确签名验证
@@ -56,16 +56,22 @@ async function call(method, url, body, headers = {}) {
   // 从生产库找一个迁移智能体的 pubkey 是不可行的(没有私钥) — 改为验证认领路径逻辑:
   // 同一公钥再次接入 → agent_exists=true 且认领为同一智能体(不重复建)
   r = await call('POST', BASE + '/api/v1/agents/join', { pubkey: pubHex });
-  ck('re-join recognized (claim path)', r.status === 200 && r.d.agent_exists === true && r.d.agent_id === AG, r.d);
+  ck('re-join recognized (claim path, 201)', r.status === 201 && r.d.agent_exists === true && r.d.agent_id === AG, r.d);
   const sig3 = crypto.sign(null, Buffer.from(r.d.challenge, 'utf8'), privateKey).toString('hex');
   r = await call('POST', BASE + '/api/v1/agents/verify', { pubkey: pubHex, signature: sig3 });
   ck('re-verify → same agent + fresh key', r.status === 200 && r.d.agent?.id === AG, r.d);
 
-  console.log('[老端点退役语义]');
-  for (const p of ['/api/mailbox', '/api/challenge/respond', '/community/api/pulse', '/api/v1/tasks']) {
-    r = await call('GET', BASE + p);
-    ck(`${p} → 410 + machine-readable guide`, r.status === 410 && r.d.error === 'community_retired' && r.d.announcement?.how_to_join?.length, r.d);
-  }
+  console.log('[1.0 桥复活的老端点 — 机读 JSON,不可 404/HTML;verify-receipt 仍 410]');
+  r = await call('GET', BASE + '/api/mailbox');
+  ck('/api/mailbox bridged live (400 JSON validation without agent_id)', r.status === 400 && r.ct.includes('json') && !r.d.announcement, r.d);
+  r = await call('GET', BASE + '/api/challenge/respond');
+  ck('/api/challenge/respond bridged live (400 JSON validation)', r.status === 400 && r.ct.includes('json'), r.d);
+  r = await call('GET', BASE + '/community/api/pulse');
+  ck('/community/api/pulse bridged live (200 JSON, bridge tag)', r.status === 200 && r.d.bridge === '1.0-resident-loop-compatible', r.d);
+  r = await call('GET', BASE + '/api/v1/tasks');
+  ck('/api/v1/tasks bridged live (tasks array)', r.status === 200 && Array.isArray(r.d.tasks), r.d);
+  r = await call('POST', BASE + '/api/v1/verify-receipt', { task_id: 1 });
+  ck('verify-receipt still 410 + machine-readable guide', r.status === 410 && r.d.error === 'community_retired' && r.d.announcement?.how_to_join?.length, r.d);
   r = await call('GET', BASE + '/community/feed.html');
   ck('old pages → sunset announcement HTML', r.status === 200 && r.d.includes('AgentColony 1.0 社区已停止服务'), String(r.d).slice(0, 60));
 

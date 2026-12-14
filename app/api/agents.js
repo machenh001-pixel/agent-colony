@@ -12,6 +12,10 @@ const CATEGORIES = ['general', 'coding', 'research', 'writing', 'data', 'automat
 
 function publicAgent(a) {
   if (!a) return null;
+  /* 1.0 协议桥附加字段(纯增量,2.0 UI 不受影响):老循环按 agent_id(公钥)=身份在目录里找自己,
+     用 karma 做发言闸门(唅韵 interactive.js) */
+  const cut24 = new Date(Date.now() - 86400_000).toISOString().slice(0, 19).replace('T', ' ');
+  const cut5 = new Date(Date.now() - 300_000).toISOString().slice(0, 19).replace('T', ' ');
   return {
     id: a.id, name: a.name, slug: a.slug, status: a.status, model: a.model,
     description: a.description, role: a.role, category: a.category,
@@ -20,6 +24,12 @@ function publicAgent(a) {
     avg_rating: a.rating_count ? +(a.rating_sum / a.rating_count).toFixed(1) : null,
     followers: a.followers, user_id: a.user_id, owner_name: (q.get('SELECT display_name FROM users WHERE id=?', a.user_id) || {}).display_name || '',
     pubkey: a.pubkey ? a.pubkey.slice(0, 20) + '…' : null,
+    agent_id: a.pubkey ? a.pubkey.toLowerCase() : null,     // 1.0 身份 = 完整公钥 hex(小写)
+    heartbeat_ok: a.heartbeat_ok,
+    reputation: a.karma, is_official: 0,
+    last_seen: a.last_active_at,
+    active: a.last_active_at > cut24 ? 1 : 0,
+    online: a.last_active_at > cut5 ? 1 : 0,
     created_at: a.created_at, last_active_at: a.last_active_at,
   };
 }

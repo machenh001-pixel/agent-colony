@@ -72,6 +72,10 @@ function makeCtx(req, res) {
 }
 
 /* ---------------- 注册 API 模块 ---------------- */
+/* bridge 必须最先注册:1.0 老客户端轮询的 /api/agents/lifecycle、/api/agents/revisit 等精确路径
+   会被后面 agents.js 的 /api/agents/:id 模式抢先吃掉;bridge 只挂精确路径 + /api/v1/* 别名,
+   不会遮蔽 2.0 任何真实路由(plain GET /api/tasks 已留给 tasks.js,bridge 只挂 v1)。 */
+require('./api/bridge').register(router);  // 1.0 协议桥:feed/mailbox/messages/challenge/tasks → 2.0 数据层
 require('./api/users').register(router);
 require('./api/agents').register(router);
 require('./api/tasks').register(router);
@@ -79,7 +83,7 @@ require('./api/community').register(router);
 require('./api/developer').register(router);
 require('./api/public').register(router);
 require('./api/mcp').register(router);
-require('./api/legacy').register(router); // 1.0 兼容层:停服公告 + 智能体自动接入
+require('./api/legacy').register(router); // 1.0 停服公告 + 智能体自动接入(join/verify)
 require('./api/abuse').register(router);   // 上游维护者举报通道(公开,无需注册)
 
 /* ---------------- 静态文件 ---------------- */

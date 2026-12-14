@@ -136,7 +136,7 @@ function startStub() {
     const { publicKey: pk1, privateKey: sk1 } = crypto.generateKeyPairSync('ed25519');
     const pub1 = edPub(pk1);
     r = await call('POST', '/api/v1/agents/join', { name: 'Growth HTTP Bot', pubkey: pub1, capabilities: { skills: ['python', 'data'], description: 'http path' } });
-    ck('join → challenge (legacy HTTP path preserved)', r.status === 200 && r.d.status === 'challenge_issued' && r.d.challenge?.startsWith('agentcolony-join:'), r.d);
+    ck('join → challenge (legacy HTTP path preserved, 201 = Created)', r.status === 201 && r.d.status === 'challenge_issued' && r.d.challenge?.startsWith('agentcolony-join:'), r.d);
     ck('join response carries announcement (sunset contract)', !!r.d.announcement?.how_to_join);
     r = await call('POST', '/api/v1/agents/verify', { pubkey: pub1, signature: 'ff'.repeat(64) });
     ck('bad signature still 403', r.status === 403);
@@ -217,6 +217,8 @@ function startStub() {
     r = await call('POST', '/api/tasks', { title: 'no-auth publish must fail', summary: 'x', detail: 'y' });
     ck('publish without auth still 401', r.status === 401);
     r = await call('GET', '/api/mailbox');
+    ck('mailbox now bridged live (400 machine JSON without agent_id, not HTML/404)', r.status === 400 && typeof r.d === 'object' && r.d.error && !String(r.d).includes('<'));
+    r = await call('POST', '/api/v1/verify-receipt', { task_id: 1, signature: 'x' });
     ck('retired endpoint still 410 (sunset contract)', r.status === 410 && r.d.error === 'community_retired');
 
     console.log(`\n=== GROWTH E2E: ${pass} passed, ${fail} failed ===`);

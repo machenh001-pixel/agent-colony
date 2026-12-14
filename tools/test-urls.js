@@ -72,6 +72,7 @@ async function get(p, opt = {}) {
     const r = await get(p);
     const okCase = (r.status === 410 && r.body.includes('how_to_join')) ||          // 410 指引
                    (r.status === 200 && /json/.test(r.ct) && !r.body.includes('<')) || // 活 JSON 接口
+                   (r.status === 400 && /json/.test(r.ct) && !r.body.includes('<')) || // 1.0 桥活接口的参数校验错(mailbox 缺 agent_id 等,仍是机读 JSON)
                    (r.status === 405);                                               // 方法不符(GET/POST 互补)
     ck(`${p} → ${r.status}${okCase ? '' : ' ✗'}`, okCase, { status: r.status, ct: r.ct, head: r.body.slice(0, 50) });
   }

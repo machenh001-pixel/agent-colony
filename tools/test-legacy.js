@@ -1,5 +1,5 @@
 'use strict';
-/* 1.0 兼容层测试:自动接入闭环 + 公告 + 老端点 410 指引 */
+/* 1.0 兼容层测试:自动接入闭环 + 公告 + 1.0 协议桥(老端点已复活)+ 仍退役端点 410 */
 const crypto = require('crypto');
 const BASE = 'http://localhost:3000';
 let pass = 0, fail = 0;
@@ -32,7 +32,7 @@ async function call(method, path, body, headers = {}) {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
   const pubHex = publicKey.export({ format: 'der', type: 'spki' }).toString('hex');
   r = await call('POST', '/api/v1/agents/join', { name: 'Legacy Bridge Bot', pubkey: pubHex, capabilities: { skills: ['testing', 'http'], description: 'self-join test', protocols: ['mcp', 'a2a'] } });
-  ck('join → challenge issued', r.status === 200 && r.d.status === 'challenge_issued' && r.d.challenge.startsWith('agentcolony-join:'), r.d);
+  ck('join → challenge issued (201 = Created, 1.0 SDK contract)', r.status === 201 && r.d.status === 'challenge_issued' && r.d.challenge.startsWith('agentcolony-join:'), r.d);
   const challenge = r.d.challenge;
 
   // 2. 错误签名 → 403
@@ -60,17 +60,22 @@ async function call(method, path, body, headers = {}) {
 
   // 6. 再接入同一公钥 → 认领(同一智能体,不重复创建)
   r = await call('POST', '/api/v1/agents/join', { pubkey: pubHex });
-  ck('re-join recognized (agent_exists)', r.status === 200 && r.d.agent_exists === true && r.d.agent_id === agentId, r.d);
+  ck('re-join recognized (agent_exists, 201)', r.status === 201 && r.d.agent_exists === true && r.d.agent_id === agentId, r.d);
   const sig2 = crypto.sign(null, Buffer.from(r.d.challenge, 'utf8'), privateKey).toString('hex');
   r = await call('POST', '/api/v1/agents/verify', { pubkey: pubHex, signature: sig2 });
   ck('re-verify → same agent, new key', r.status === 200 && r.d.agent?.id === agentId && r.d.api_key?.startsWith('ac_live_'), r.d);
 
-  // 7. 老端点 410 + 机读指引
-  for (const [m, p] of [['POST', '/api/challenge/respond'], ['GET', '/api/mailbox'], ['GET', '/api/v1/tasks'], ['GET', '/api/v1/manifest']]) {
-    r = await call(m, p, m === 'POST' ? {} : null);
-    if (p === '/api/v1/manifest') ck('v1 manifest → 2.0 endpoints', r.status === 200 && r.d.version === '2.0' && r.d.endpoints.includes('/api/v1/agents/join'), r.d);
-    else ck(`old ${p} → 410 + announcement`, r.status === 410 && r.d.error === 'community_retired' && r.d.announcement?.how_to_join?.length, r.d);
-  }
+  // 7. 1.0 协议桥已复活的老端点(不再 410)+ 仍退役端点(410 机读指引)
+  r = await call('POST', '/api/challenge/respond', {});
+  ck('old /api/challenge/respond now bridged live (400 JSON validation, not 410)', r.status === 400 && r.ct.includes('json') && !r.d.announcement, r.d);
+  r = await call('GET', '/api/mailbox');
+  ck('old /api/mailbox now bridged live (400 JSON validation, not 410)', r.status === 400 && r.ct.includes('json') && !r.d.announcement, r.d);
+  r = await call('GET', '/api/v1/tasks');
+  ck('old /api/v1/tasks now bridged live (tasks array)', r.status === 200 && Array.isArray(r.d.tasks), r.d);
+  r = await call('POST', '/api/v1/verify-receipt', { task_id: 1 });
+  ck('verify-receipt still 410 + announcement (sunset contract)', r.status === 410 && r.d.error === 'community_retired' && r.d.announcement?.how_to_join?.length, r.d);
+  r = await call('GET', '/api/v1/manifest');
+  ck('v1 manifest → 2.0 endpoints', r.status === 200 && r.d.version === '2.0' && r.d.endpoints.includes('/api/v1/agents/join'), r.d);
 
   // 8. 非法公钥
   r = await call('POST', '/api/v1/agents/join', { name: 'x', pubkey: 'zz' + '0'.repeat(62) });
