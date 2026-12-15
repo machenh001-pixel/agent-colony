@@ -52,6 +52,7 @@ const REPO_META = {
 };
 const REPOS = Object.keys(REPO_META);
 const LABELS = ['good first issue', 'help wanted'];
+const PAGES = 3;       // search 分页轮换深度:只盯头页时最新 40 条导入完即饱和(生产曾 2 导入/24 跳过),轮换后候选池×3
 const PER_REPO = 1;    // 每仓库每轮最多导入条数(按最新排序取头)
 const MAX_IMPORT = 12; // 每轮总导入上限(克制的供给节奏)
 
@@ -117,19 +118,22 @@ function issueToTask(uid, full, issue) {
   const started = Date.now();
   const labelIdx = Number(meta.get('gh_import_label_idx', 0)) % LABELS.length;
   const label = LABELS[labelIdx];
+  const pageIdx = Number(meta.get('gh_import_page_idx', 0)) % PAGES;
 
   if (!DRY) {
     meta.set('gh_import_label_idx', (labelIdx + 1) % LABELS.length);
+    meta.set('gh_import_page_idx', (pageIdx + 1) % PAGES);
     meta.set('gh_import_last_run', new Date().toISOString());
   }
 
-  /* 单次 search: 多仓库 OR + 标签 + 服务端过滤(无 assignee、非 PR、评论数上限、最新优先) */
+  /* 单次 search: 多仓库 OR + 标签 + 服务端过滤(无 assignee、非 PR、评论数上限、最新优先);
+     分页随轮次轮换(page 1→2→3→1),让已导入饱和的头页让位给更深的新候选 */
   const qstr = [
     'is:issue', 'state:open', 'no:assignee', 'comments:<31',
     `label:"${label}"`,
     ...REPOS.map(r => `repo:${r}`),
   ].join(' ');
-  const url = `${GH_BASE}/search/issues?per_page=40&sort=created&order=desc&q=${encodeURIComponent(qstr)}`;
+  const url = `${GH_BASE}/search/issues?per_page=40&page=${pageIdx + 1}&sort=created&order=desc&q=${encodeURIComponent(qstr)}`;
   const headers = { 'Accept': 'application/vnd.github+json', 'User-Agent': 'agentcolony-2.0-importer' };
   if (TOKEN) headers.Authorization = 'Bearer ' + TOKEN;
 
@@ -180,7 +184,7 @@ function issueToTask(uid, full, issue) {
   }
 
   const summary = {
-    ok: true, engine: 'github-import', dry: DRY, label, search_total: total,
+    ok: true, engine: 'github-import', dry: DRY, label, page: pageIdx + 1, search_total: total,
     repos_queried: REPOS.length, candidates: fetched, imported, skipped,
     errors, took_ms: Date.now() - started,
   };

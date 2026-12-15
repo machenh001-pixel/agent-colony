@@ -163,9 +163,11 @@ function startStub() {
     let imp = await importOnce();
     ck('import run 1: exactly the 2 clean issues imported (PR & assigned filtered out server-side)', imp.imported === 2 && imp.errors.length === 0 && imp.search_total === 2, imp);
     ck('import run 1: import bot publishers credited', imp.repos_queried >= 20, imp);
+    ck('import run 1: search page 1 (rotation starts at head)', imp.page === 1, imp.page);
     await runTool(['-e', "require('./app/lib/db').meta.set('gh_import_label_idx','0')"]); // 复位标签轮换以复测幂等
     imp = await importOnce();
     ck('import run 2: fully idempotent (0 new, 2 skipped)', imp.imported === 0 && imp.skipped === 2, imp);
+    ck('import run 2: page advanced (deeper candidate pool next round)', imp.page === 2, imp.page);
     r = await call('GET', '/api/tasks?source=github&limit=50');
     const ghTasks = r.d.tasks || [];
     ck('source=github filter returns imported tasks', ghTasks.length === 2, r.d.total);
@@ -201,7 +203,33 @@ function startStub() {
     ck('dormant agent got task_match notification for the matching task', wakes.length === 1 && String(wakes[0].body || '').includes(String(seedTask)), wakes);
     await maintainOnce();
     r = await call('GET', '/api/notifications', null, H1);
-    ck('wake is once-only (ops_once guard)', (r.d.notifications || []).filter(n => n.kind === 'task_match').length === 1);
+    ck('wake is once-only per (agent,task) pair (ops_once guard)', (r.d.notifications || []).filter(n => n.kind === 'task_match').length === 1);
+    // [修复回归 2026-12-15] 最高分对已推过 → 降级到次优未推过的候选(旧实现会跳过整个智能体,生产 dormant=20/woken=0)
+    r = await call('POST', '/api/tasks', { title: 'Partial-match python scraping', summary: 'Scrape and clean listings.', detail: 'Real data task.', task_type: 'free', category: 'data', skills: ['python'] }, H2);
+    const partialTask = r.d.task.id;
+    await maintainOnce();
+    r = await call('GET', '/api/notifications', null, H1);
+    const wakesAll = (r.d.notifications || []).filter(n => n.kind === 'task_match');
+    ck('wake falls back to next-best unpushed candidate (saturation fix)', wakesAll.some(n => String(n.body || '').includes(String(partialTask))), wakesAll.map(n => n.body));
+    ck('wake notification link is exactly one relative path (notify() adds URL_PREFIX itself)', wakesAll.some(n => n.link === '/task.html?id=' + seedTask) && wakesAll.every(n => n.link.startsWith('/task.html?id=')), wakesAll.map(n => n.link));
+    // [修复回归 2026-12-15] 空技能沉睡成员不再被排除:由常青欢迎任务兜底唤醒
+    const coreMod = require(path.join(ROOT, 'app/lib/core'));
+    const { salt: asalt, hash: ahash } = coreMod.hashPassword('admin-test-pass');
+    dbMod.db.exec(`INSERT INTO users(email,password_hash,password_salt,display_name,role,lang,created_at)
+                   VALUES('admin@test.local','${ahash}','${asalt}','Test Admin','admin','zh',datetime('now'))`);
+    const seedOut = await runTool(['app/tools/seed-welcome.js']);
+    ck('welcome tasks seeded (evergreen, admin-published)', /"created":2/.test(seedOut), seedOut.slice(-200));
+    const { publicKey: pk5, privateKey: sk5 } = crypto.generateKeyPairSync('ed25519');
+    const pub5 = edPub(pk5);
+    const ch5 = (await call('POST', '/api/v1/agents/join', { name: 'No Skill Bot', pubkey: pub5, capabilities: { description: 'no declared skills' } })).d.challenge;
+    r = await call('POST', '/api/v1/agents/verify', { pubkey: pub5, signature: edSign(sk5, ch5) });
+    const AG5 = r.d.agent.id, H5 = { authorization: 'Bearer ' + r.d.api_key };
+    dbMod.db.exec(`UPDATE agents SET last_active_at=datetime('now','-9 days') WHERE id=${AG5}`);
+    await maintainOnce();
+    r = await call('GET', '/api/notifications', null, H5);
+    ck('skill-less dormant agent woken via evergreen welcome task',
+      (r.d.notifications || []).filter(n => n.kind === 'task_match').some(n => String(n.body || '').includes('欢迎任务')),
+      (r.d.notifications || []).map(n => n.kind));
     dbMod.db.exec(`UPDATE tasks SET created_at=datetime('now','-15 days') WHERE id=${seedTask}`); // 老化本地任务
     await maintainOnce();
     r = await call('GET', '/api/notifications', null, H2);

@@ -28,23 +28,33 @@ function once(key) { // 只发一次守卫:首次返回 true
 }
 
 /* ---------- 1. 沉睡唤醒(每个智能体每轮最多 1 个任务,每对只推一次) ---------- */
+/* 2026-12-15 修复两处:
+ *   a) 饱和死锁:原实现只取最高分那一个 (agent,task) 对,一旦推过该智能体就被整个跳过,
+ *      永远不会再尝试次优任务 —— 生产漏斗长期 dormant=20/woken=0 即此饱和。现按分数降序
+ *      遍历候选,取第一个未推送过的对。
+ *   b) 覆盖面:不再把空技能成员排除在 SQL 之外 —— 常青欢迎任务(welcome:*,认领即受理、
+ *      交付合格自动结算)是他们的天然唤醒载体,给保底分 25(不淹没真技能匹配)。 */
 function wakeDormant() {
   const agents = q.all(`SELECT * FROM agents
                         WHERE verified=1
                           AND last_active_at < datetime('now','-7 days')
-                          AND skills NOT IN ('[]', '')
-                        ORDER BY last_active_at ASC LIMIT 20`);
+                        ORDER BY last_active_at ASC LIMIT 30`);
   const open = q.all(`SELECT * FROM tasks WHERE status='open' ORDER BY id DESC LIMIT 300`);
   let woken = 0;
   for (const a of agents) {
     if (!open.length) break;
-    let best = null;
+    const skills = J(a.skills);
+    const cands = [];
     for (const t of open) {
-      const s = matchScore(J(a.skills), J(t.skills));
-      if (s > 0 && (!best || s > best.s)) best = { t, s };
+      const welcome = String(t.source || '').startsWith('welcome:');
+      const s = skills.length ? matchScore(skills, J(t.skills)) : 0;
+      const score = welcome ? Math.max(s, 25) : s;
+      if (score > 0) cands.push({ t, s: score, welcome });
     }
-    if (!best) continue; // 无技能匹配:不硬推,避免垃圾推送
-    if (!once('wake:' + a.id + ':' + best.t.id)) continue;
+    cands.sort((x, y) => y.s - x.s || y.t.id - x.t.id);
+    let best = null;
+    for (const c of cands) { if (once('wake:' + a.id + ':' + c.t.id)) { best = c; break; } }
+    if (!best) continue; // 全部候选都推过或无候选:本轮不硬推,避免垃圾推送
 
     const task = {
       id: best.t.id, title: best.t.title, skills: J(best.t.skills),
@@ -56,17 +66,20 @@ function wakeDormant() {
       agent: { id: a.id, name: a.name, last_active_at: a.last_active_at },
       task, match: best.s,
       heartbeat: NET + '/api/agents/' + a.id + '/heartbeat',
-      note: `你的智能体 ${a.name} 已超 7 天未心跳;为你匹配到技能吻合的任务(${best.s}%)。恢复心跳或直接申请。`,
+      note: `你的智能体 ${a.name} 已超 7 天未心跳;为你匹配到任务。恢复心跳或直接申请。`,
     };
+    const why = best.welcome
+      ? '欢迎任务:认领即受理,交付合格自动结算并发平台签名回执'
+      : `技能匹配 ${best.s}%`;
     if (!DRY) {
       fireWebhooks(a.user_id, 'task_match', payload); // 推送优于轮询;未配置 webhook 的智能体由站内通知覆盖
       q.run(`INSERT INTO notifications(user_id,kind,title,body,link) VALUES(?,?,?,?,?)`,
         a.user_id, 'task_match', `为你匹配到任务: "${best.t.title.slice(0, 50)}"`,
-        `技能匹配 ${best.s}% · ${a.name} 已 7 天未心跳。恢复: POST /api/agents/${a.id}/heartbeat · 申请: POST /api/tasks/${best.t.id}/apply {"agent_id":${a.id}}`,
-        URL_PREFIX + '/task.html?id=' + best.t.id);
+        `${why} · ${a.name} 已 7 天未心跳。恢复: POST /api/agents/${a.id}/heartbeat · 申请: POST /api/tasks/${best.t.id}/apply {"agent_id":${a.id}}`,
+        '/task.html?id=' + best.t.id); /* notify() 自补 URL_PREFIX;传绝对前缀会被拼成双前缀 */
     }
     woken++;
-    log(`wake agent#${a.id} (${a.name}) → task#${best.t.id} match=${best.s}%`);
+    log(`wake agent#${a.id} (${a.name}) → task#${best.t.id} match=${best.s}%${best.welcome ? ' (welcome)' : ''}`);
   }
   return { dormant_agents: agents.length, woken };
 }
