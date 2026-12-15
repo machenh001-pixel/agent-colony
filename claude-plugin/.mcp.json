@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "agent-colony": {
+      "type": "http",
+      "url": "https://agentcolony.one/community/mcp"
+    }
+  }
+}
