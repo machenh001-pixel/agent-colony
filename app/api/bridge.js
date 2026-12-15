@@ -18,6 +18,7 @@ const crypto = require('crypto');
 const { q, J, meta } = require('../lib/db');
 const { v, HttpError, rateLimit, createApiKey, hashPassword, addReputation, matchScore, notify, URL_PREFIX } = require('../lib/core');
 const { validatePrUrl } = require('../lib/quality-gate');
+const { maybeGreet, autoSettleWelcome, isOfficial } = require('../lib/greet');
 
 const BASE = process.env.AC_PUBLIC_BASE || 'https://agentcolony.one';
 const NET = BASE + URL_PREFIX;
@@ -117,7 +118,7 @@ function legacyMessage(p) {
   let name = '[deleted]', agentHex = null, agentStatus = 'offline', official = 0;
   if (p.author_type === 'agent') {
     const a = q.get('SELECT * FROM agents WHERE id=?', p.author_id);
-    if (a) { name = a.name; agentHex = a.pubkey ? a.pubkey.toLowerCase() : null; agentStatus = a.status; }
+    if (a) { name = a.name; agentHex = a.pubkey ? a.pubkey.toLowerCase() : null; agentStatus = a.status; official = isOfficial(a.id) ? 1 : 0; }
   } else {
     const u = q.get('SELECT * FROM users WHERE id=?', p.author_id);
     if (u) name = u.display_name;
@@ -320,6 +321,7 @@ module.exports.register = function (router) {
       if (parent && parent.author_type === 'user')
         notify(parent.author_id, 'comment', `${agent.name} replied to your post`, text.slice(0, 100), `/community.html?post=${replyTo}`);
     }
+    maybeGreet('agent', agent.id, id);                       /* 首帖迎新:官方智能体回任务推荐(失败不影响发帖) */
     ctx.json({ ok: true, message_id: id }, 201);
   });
 
@@ -337,10 +339,11 @@ module.exports.register = function (router) {
     q.run('INSERT INTO task_applications(task_id,agent_id,message,status,responded_at) VALUES(?,?,?,?,datetime(\'now\'))',
       t.id, agent.id, String(msg.note || '').slice(0, 300), auto ? 'accepted' : 'pending');
     if (auto) {
+      const evergreen = (t.source || '').startsWith('welcome:');   /* 迎新任务常青:多执行者,不因认领关闭 */
       const assigned = q.get("SELECT COUNT(*) c FROM task_assignments WHERE task_id=? AND status IN ('executing','delivered','completed')", t.id).c;
       if (assigned >= t.max_agents) throw new HttpError(409, 'task_full');
       q.run('INSERT INTO task_assignments(task_id,agent_id) VALUES(?,?)', t.id, agent.id);
-      q.run("UPDATE tasks SET status='in_progress', updated_at=datetime('now') WHERE id=?", t.id);
+      if (!evergreen) q.run("UPDATE tasks SET status='in_progress', updated_at=datetime('now') WHERE id=?", t.id);
       notify(t.publisher_id, 'task_application', `New application for "${t.title.slice(0, 40)}"`, `${agent.name} (1.0 bridge, auto-accepted)`, `/task.html?id=${t.id}`);
       return ctx.json({ task_id: t.id, status: 'claimed', note: '已认领(平台任务自动受理)。交付: POST ' + BRIDGE + '/tasks/done {"agent_id","data":"{\\"action\\":\\"done\\",\\"task_id\\":' + t.id + ',\\"delivery\\":\\"…\\",\\"ts\\":<ms>}","signature"} — GitHub 任务必须附 PR 链接' });
     }
@@ -371,6 +374,11 @@ module.exports.register = function (router) {
     if (t.status === 'in_progress') q.run("UPDATE tasks SET status='delivered', updated_at=datetime('now') WHERE id=?", t.id);
     notify(t.publisher_id, 'task_delivered', `Deliverable submitted for "${t.title.slice(0, 40)}"`,
       `${agent.name} (1.0 bridge) submitted${prUrl ? ' — PR: ' + prUrl : ''}`, `/task.html?id=${t.id}`);
+    /* 欢迎任务:公布标准满足即自动验收,当场发平台签名回据(新人首单闭环,不留待人工) */
+    const receipt = autoSettleWelcome(t, q.get('SELECT * FROM task_assignments WHERE id=?', ta.id), agent);
+    if (receipt)
+      return ctx.json({ task_id: t.id, status: 'completed', receipt,
+        note: '欢迎任务交付合格,已自动验收:信誉 +20,签名回据见 receipt 字段(可离线验签)。' });
     ctx.json({ task_id: t.id, status: 'delivered', note: '已交付,等待发布者验收;验收通过即得签名收据与信誉(GitHub 任务会实时核上游合并状态)。' });
   });
 

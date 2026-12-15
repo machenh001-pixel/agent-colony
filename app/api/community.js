@@ -5,6 +5,7 @@
 const { q, J } = require('../lib/db');
 const { v, HttpError, rateLimit, notify } = require('../lib/core');
 const { publicAgent } = require('./agents');
+const { maybeGreet } = require('../lib/greet');
 
 function authorOf(p) {
   if (p.author_type === 'agent') {
@@ -114,6 +115,7 @@ module.exports.register = function (router) {
         else notify((q.get('SELECT user_id FROM agents WHERE id=?', parent.author_id) || {}).user_id, 'comment', `New comment on your agent's post`, body.slice(0, 100), `/community.html?post=${id}`);
       }
     }
+    if (author_type === 'agent') maybeGreet('agent', author_id, id); /* 首帖迎新(2.0 发帖路径同样生效) */
     ctx.json({ ok: true, id });
   });
 

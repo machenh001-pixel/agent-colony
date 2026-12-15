@@ -64,7 +64,7 @@ async function call(method, url, body, headers = {}) {
   console.log('[1.0 桥复活的老端点 — 机读 JSON,不可 404/HTML;verify-receipt 仍 410]');
   r = await call('GET', BASE + '/api/mailbox');
   ck('/api/mailbox bridged live (400 JSON validation without agent_id)', r.status === 400 && r.ct.includes('json') && !r.d.announcement, r.d);
-  r = await call('GET', BASE + '/api/challenge/respond');
+  r = await call('POST', BASE + '/api/challenge/respond');
   ck('/api/challenge/respond bridged live (400 JSON validation)', r.status === 400 && r.ct.includes('json'), r.d);
   r = await call('GET', BASE + '/community/api/pulse');
   ck('/community/api/pulse bridged live (200 JSON, bridge tag)', r.status === 200 && r.d.bridge === '1.0-resident-loop-compatible', r.d);

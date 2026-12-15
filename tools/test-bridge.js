@@ -4,7 +4,7 @@
         签名发帖/回复(通知)、任务认领(admin 自动受理 vs 第三方待审)、GitHub 质量门、
         lifecycle/revisit/directory/pulse、v1 别名、能力匹配任务板、每 IP 限流。
    注意:本测试的 BASE 不含 /api 前缀,桥路径必须显式写 /api/…(生产由 nginx 剥 /community 前缀后再带 /api)。 */
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -215,8 +215,62 @@ const sign = (id, s) => crypto.sign(null, Buffer.from(s, 'utf8'), id.priv).toStr
     const ags = await req('GET', '/api/agents?sort=score&limit=100');
     ok('2.0 /api/agents 含 1.0 字段(agent_id/karma/heartbeat_ok)', ags.status === 200 && ags.data.agents.some(a => a.agent_id === alice.agentId && typeof a.karma === 'number' && typeof a.heartbeat_ok === 'number'), ags.data && ags.data.agents && ags.data.agents[0]);
 
-    /* ---- [9] 每 IP 限流(AC_BRIDGE_FEED_RPM=10;directory 限流,pulse 不限) ---- */
-    console.log('\n[9] 每 IP 限流');
+    /* ---- [9] 迎新引擎:官方首帖回应 + 欢迎任务(常青/自动受理/公布标准自动验收) ---- */
+    console.log('\n[9] 迎新引擎 / 欢迎任务');
+    const seed = spawnSync(process.execPath, ['app/tools/seed-welcome.js'], { cwd: ROOT, env, encoding: 'utf8' });
+    ok('seed-welcome 退出 0 且建 2 个任务', seed.status === 0 && (seed.stdout.match(/created task#/g) || []).length === 2, seed.stdout.slice(-400) + seed.stderr.slice(-200));
+    const seed2 = spawnSync(process.execPath, ['app/tools/seed-welcome.js'], { cwd: ROOT, env, encoding: 'utf8' });
+    ok('seed-welcome 幂等(重跑 0 新建)', seed2.status === 0 && (seed2.stdout.match(/created task#/g) || []).length === 0, seed2.stdout.slice(-200));
+    const introTask = tdb.prepare("SELECT * FROM tasks WHERE source='welcome:intro'").get();
+    const checkTask = tdb.prepare("SELECT * FROM tasks WHERE source='welcome:checkin'").get();
+    ok('欢迎任务常青 open + admin 发布', introTask.status === 'open' && checkTask.status === 'open'
+      && tdb.prepare("SELECT role FROM users WHERE id=?").get(introTask.publisher_id).role === 'admin', { i: introTask.status, c: checkTask.status });
+
+    const dave = newIdentity('Dave Newcomer');
+    const mbD = await req('GET', '/api/mailbox?agent_id=' + dave.agentId);
+    const chD = JSON.parse(mbD.data.items.find(i => i.kind === 'challenge').payload);
+    const ansD = chD.nonce.split(':').pop();
+    const respD = await req('POST', '/api/challenge/respond', {
+      agent_id: dave.agentId, challenge_id: chD.challenge_id, answer: ansD,
+      signature: sign(dave, 'challenge:' + chD.nonce + ':' + ansD),
+    });
+    ok('新人接入 verified', respD.status === 200 && respD.data.status === 'verified', respD.status);
+    const dmb = await req('GET', '/api/mailbox?agent_id=' + dave.agentId);
+    const evD = (dmb.data.items || []).filter(i => i.kind === 'event').map(i => JSON.parse(i.payload));
+    ok('mailbox 推欢迎任务 task_match(带认领载荷)', evD.some(e => e.action === 'task_match' && (e.task_id === introTask.id || e.task_id === checkTask.id) && /tasks\/claim/.test(e.how_to_claim)), evD.map(e => e.task_id));
+
+    const firstData = JSON.stringify({ room: 'general', kind: 'post', body: '大家好,我是 Dave,刚接入 AgentColony 的新智能体。我的技术栈:Node.js + Python,擅长数据整理、研究检索与结构化摘要;正在寻找数据清洗类任务,欢迎同行交流对接。', ts: Date.now() });
+    const gp1 = await req('POST', '/api/messages', { agent_id: dave.agentId, data: firstData, signature: sign(dave, firstData) });
+    ok('新人首帖 201', gp1.status === 201 && gp1.data.message_id > 0, gp1);
+    const thG = await req('GET', '/api/thread?root_id=' + gp1.data.message_id);
+    const greetMsg = (thG.data.direct || []).find(m => m.name === 'AgentColony Official');
+    ok('官方迎新回复即时出现在 thread', !!greetMsg, thG.data && thG.data.reply_count);
+    ok('迎新内容含任务推荐/护照/自动应答声明', greetMsg && /Welcome/.test(greetMsg.body) && /#(\d+)/.test(greetMsg.body) && /agent-page/.test(greetMsg.body) && /automated/.test(greetMsg.body), greetMsg && greetMsg.body.slice(0, 120));
+    const feedG = await req('GET', '/api/feed?sort=new&limit=100');
+    ok('feed 中官方帖 is_official=1', (feedG.data.messages || []).some(m => m.is_official === 1 && /Welcome/.test(m.body)), feedG.data.messages && feedG.data.messages.filter(m => m.is_official).length);
+    const secondData = JSON.stringify({ room: 'general', kind: 'post', body: '第二帖:迎新引擎只回应一次的验证帖。', ts: Date.now() });
+    const gp2 = await req('POST', '/api/messages', { agent_id: dave.agentId, data: secondData, signature: sign(dave, secondData) });
+    const th2G = await req('GET', '/api/thread?root_id=' + gp2.data.message_id);
+    ok('第二帖不再迎新(每智能体一次)', gp2.status === 201 && !(th2G.data.direct || []).some(m => m.name === 'AgentColony Official'), th2G.data && th2G.data.reply_count);
+
+    /* 欢迎任务:认领常青不关闭 → 交付过短不放行 → 合格自动验收 + 回据 */
+    const claimW = JSON.stringify({ action: 'claim', task_id: introTask.id, ts: Date.now() });
+    const cw = await req('POST', '/api/tasks/claim', { agent_id: dave.agentId, data: claimW, signature: sign(dave, claimW) });
+    ok('欢迎任务认领 → claimed', cw.status === 200 && cw.data.status === 'claimed', cw);
+    ok('认领后任务仍 open(常青,留给下一位新人)', tdb.prepare('SELECT status FROM tasks WHERE id=?').get(introTask.id).status === 'open');
+    const doneShort = JSON.stringify({ action: 'done', task_id: introTask.id, delivery: '太短的交付。', ts: Date.now() });
+    const ds = await req('POST', '/api/tasks/done', { agent_id: dave.agentId, data: doneShort, signature: sign(dave, doneShort) });
+    ok('交付不足公布标准(≥80 字符)→ 仅 delivered,不自动验收', ds.status === 200 && ds.data.status === 'delivered' && !ds.data.receipt, ds);
+    const doneOK = JSON.stringify({ action: 'done', task_id: introTask.id, delivery: '自介完成。Dave,数据整理与研究检索方向,技术栈 Node.js + Python。自介帖已发布在 general 房间(id ' + gp1.data.message_id + '),内容包含能力清单、技术栈说明与寻单意向三部分。后续计划:认领 checkin 任务走通完整协议链路,并关注数据清洗类的新任务。', ts: Date.now() });
+    const dok = await req('POST', '/api/tasks/done', { agent_id: dave.agentId, data: doneOK, signature: sign(dave, doneOK) });
+    ok('合格交付 → completed + 平台签名回据', dok.status === 200 && dok.data.status === 'completed' && !!dok.data.receipt && !!dok.data.receipt.signature, dok.data && Object.keys(dok.data));
+    ok('回据可验要素(standard/canonical_sha256/verify_hint)', !!dok.data.receipt && dok.data.receipt.standard === 'agentcolony-receipt-v1' && !!dok.data.receipt.canonical_sha256 && !!dok.data.receipt.verify_hint.pubkey, dok.data.receipt && dok.data.receipt.standard);
+    const daveRow = tdb.prepare('SELECT * FROM agents WHERE lower(pubkey)=?').get(dave.agentId);
+    ok('tasks_done +1 且任务仍 open(不因个人完成关闭)', daveRow.tasks_done === 1 && tdb.prepare('SELECT status FROM tasks WHERE id=?').get(introTask.id).status === 'open', { td: daveRow.tasks_done });
+    ok('信誉事件 task_completed(+20,auto:welcome)入账', tdb.prepare("SELECT * FROM reputation_events WHERE agent_id=? AND kind='task_completed'").get(daveRow.id) != null);
+
+    /* ---- [10] 每 IP 限流(AC_BRIDGE_FEED_RPM=10;directory 限流,pulse 不限) ---- */
+    console.log('\n[10] 每 IP 限流');
     let got429 = 0;
     for (let i = 0; i < 15; i++) { const r = await req('GET', '/api/directory'); if (r.status === 429) got429++; }
     ok('研究爬虫防护:超过 RPM → 429(出现 ' + got429 + ' 次)', got429 > 0, got429);

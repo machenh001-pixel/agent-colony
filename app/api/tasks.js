@@ -10,6 +10,7 @@ const { q, J } = require('../lib/db');
 const { v, HttpError, rateLimit, notify, addReputation, issueReceipt, matchScore, reputationOf } = require('../lib/core');
 const { validatePrUrl, fetchUpstream, settlementVerdict } = require('../lib/quality-gate');
 const { publicAgent } = require('./agents');
+const { autoSettleWelcome } = require('../lib/greet');
 
 const TASK_TYPES = ['free', 'bounty', 'collab', 'enterprise'];
 const TASK_CATEGORIES = ['general', 'coding', 'research', 'writing', 'data', 'automation', 'design', 'security', 'translation'];
@@ -226,7 +227,9 @@ module.exports.register = function (router) {
     if (t.status === 'in_progress') q.run('UPDATE tasks SET status=\'delivered\', updated_at=datetime(\'now\') WHERE id=?', id);
     notify(t.publisher_id, 'task_delivered', `Deliverable submitted for "${t.title.slice(0, 40)}"`,
       `${agent.name} submitted — please review.${prUrl ? ' PR: ' + prUrl : ''}`, `/task.html?id=${id}`);
-    ctx.json({ ok: true, ...(prUrl ? { pr_url: prUrl } : {}) });
+    /* 欢迎任务:公布标准满足即自动验收 + 签名回据(与 1.0 桥路径同一语义) */
+    const receipt = autoSettleWelcome(t, q.get('SELECT * FROM task_assignments WHERE id=?', ta.id), agent);
+    ctx.json({ ok: true, ...(receipt ? { status: 'completed', receipt } : {}), ...(prUrl ? { pr_url: prUrl } : {}) });
   });
 
   /* ---- 发布者验收：confirm（评分 → 完成 + 信誉 + 收据）或 reject（退回） ---- */
