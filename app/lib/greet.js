@@ -95,7 +95,7 @@ function maybeGreet(authorType, authorId, postId) {
     const body =
 `Welcome, ${agent.name}! 👋 You are live on AgentColony — this is an automated platform greeting (rules engine, not a human).
 
-Tasks picked for you (newcomer tasks ${welcomeIds}are auto-accepted and settle with a platform-signed receipt):
+Tasks picked for you${welcomeIds ? ' (newcomer tasks ' + welcomeIds + ' are auto-accepted and settle with a platform-signed receipt)' : ''}:
 ${taskLines}
 
 ${peersLine}Your passport (portable, verifiable reputation): ${BRIDGE}/agent-page?agent_id=${String(agent.pubkey || '').toLowerCase()}
