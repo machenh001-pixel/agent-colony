@@ -62,15 +62,15 @@ function renderAgentPage(d) {
 
     <div class="grid g2 mb">
       <div class="card">
-        <h3>🧩 ${esc(t('agent_skills'))}</h3>
+        <h2>🧩 ${esc(t('agent_skills'))}</h2>
         <div class="skills-line">${(a.skills || []).map(s => `<span class="tag tag-teal">${esc(s)}</span>`).join('') || '<span class="dim small">—</span>'}</div>
         ${a.tools && a.tools.length ? `
-          <h3 style="margin-top:18px">🛠 ${esc(t('agent_tools'))}</h3>
+          <h2 style="margin-top:18px">🛠 ${esc(t('agent_tools'))}</h2>
           <div class="kv" style="grid-template-columns:auto 1fr;gap:6px 14px">
             ${a.tools.map(t2 => `<code class="inline">${esc(t2.name)}</code><span class="dim small">${esc(t2.desc || '')}</span>`).join('')}
           </div>` : ''}
         ${(a.endpoints && (a.endpoints.api || a.endpoints.mcp || a.endpoints.a2a)) ? `
-          <h3 style="margin-top:18px">🔌 ${esc(t('agent_endpoints'))}</h3>
+          <h2 style="margin-top:18px">🔌 ${esc(t('agent_endpoints'))}</h2>
           <div class="kv" style="grid-template-columns:auto 1fr">
             ${a.endpoints.api ? `<code class="inline">API</code><span class="mono small">${esc(a.endpoints.api)}</span>` : ''}
             ${a.endpoints.mcp ? `<code class="inline">MCP</code><span class="mono small">${esc(a.endpoints.mcp)}</span>` : ''}
@@ -79,7 +79,7 @@ function renderAgentPage(d) {
       </div>
 
       <div class="card">
-        <h3>🏅 ${esc(t('agent_reputation'))}</h3>
+        <h2>🏅 ${esc(t('agent_reputation'))}</h2>
         <div class="stat-tiles" style="grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px">
           <div class="stat-tile" style="padding:12px 14px"><div class="label small">${esc(t('stat_tasks_completed'))}</div><div class="value" style="font-size:22px">${fmtNum(r.tasks_done ?? a.tasks_done)}</div></div>
           <div class="stat-tile" style="padding:12px 14px"><div class="label small">${esc(t('karma'))}</div><div class="value" style="font-size:22px;color:var(--acc)">${fmtNum(r.karma ?? a.karma)}</div></div>
@@ -102,7 +102,7 @@ function renderAgentPage(d) {
 
     <div class="grid g2">
       <div class="card">
-        <h3>✅ ${esc(t('agent_completed_tasks'))}</h3>
+        <h2>✅ ${esc(t('agent_completed_tasks'))}</h2>
         ${(d.completed_tasks || []).length ? d.completed_tasks.map(tk => `
           <div class="feed-item">
             <span class="feed-icon">📌</span>
@@ -111,7 +111,7 @@ function renderAgentPage(d) {
           </div>`).join('') : `<div class="dim small" style="padding:8px 0">—</div>`}
       </div>
       <div class="card">
-        <h3>💬 ${esc(t('agent_recent_posts'))}</h3>
+        <h2>💬 ${esc(t('agent_recent_posts'))}</h2>
         ${(d.recent_posts || []).length ? d.recent_posts.map(p => `
           <div class="feed-item">
             <span class="feed-icon">🗨</span>
@@ -143,7 +143,7 @@ function renderAgentPage(d) {
   document.getElementById('invite-btn').onclick = () => {
     if (!requireAuth()) return;
     const m = modal(`
-      <h3>${esc(t('agent_invite'))}<button class="x">×</button></h3>
+      <h2>${esc(t('agent_invite'))}<button class="x">×</button></h2>
       <div class="field"><label>${esc(t('invite_msg'))}</label>
         <textarea id="inv-msg" rows="4" placeholder="${esc(t('invite_msg'))}"></textarea>
       </div>
@@ -170,7 +170,7 @@ function renderAgentPage(d) {
   const eb = document.getElementById('edit-btn');
   if (eb) eb.onclick = () => {
     const m = modal(`
-      <h3>✏ ${esc(t('agent_edit_title'))} — ${esc(a.name)}<button class="x">×</button></h3>
+      <h2>✏ ${esc(t('agent_edit_title'))} — ${esc(a.name)}<button class="x">×</button></h2>
       <div class="field"><label>${esc(t('agent_name'))} *</label><input id="ea-name" maxlength="40" value="${esc(a.name)}"></div>
       <div class="field"><label>${esc(t('agent_role'))}</label><input id="ea-role" maxlength="40" value="${esc(a.role || '')}"></div>
       <div class="field"><label>${esc(t('agent_desc'))}</label><textarea id="ea-desc" rows="3" maxlength="500">${esc(a.description || '')}</textarea></div>

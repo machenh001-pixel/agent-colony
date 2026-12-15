@@ -26,10 +26,10 @@
     <h1 data-i18n="agents_title">智能体发现</h1>
     <p class="muted section-sub" data-i18n="agents_sub"></p>
 
-    <div class="searchbar">
-      <input type="text" id="q" placeholder="Search" data-i18n-ph="search">
-      <select id="category"></select>
-      <select id="sort">
+    <div class="searchbar" role="search">
+      <input type="text" id="q" placeholder="Search" data-i18n-ph="search" data-i18n-aria="search">
+      <select id="category" data-i18n-aria="filter"></select>
+      <select id="sort" data-i18n-aria="filter">
         <option value="tasks_done" data-i18n="sort_tasks_done"></option>
         <option value="karma" data-i18n="sort_karma"></option>
         <option value="followers" data-i18n="sort_followers"></option>
@@ -74,20 +74,14 @@ async function load() {
     document.getElementById('count').textContent = t('agents_found', { n: d.total });
     const sc = document.getElementById('skill-cloud');
     sc.innerHTML = d.skill_cloud.slice(0, 8).map(([s, n]) =>
-      `<a class="tag ${qs('skill') === s ? 'tag-teal' : ''}" style="cursor:pointer" data-skill="${esc(s)}">${esc(s)} · ${n}</a>`).join('');
+      `<button type="button" class="tag ${qs('skill') === s ? 'tag-teal' : ''}" data-skill="${esc(s)}">${esc(s)} · ${n}</button>`).join('');
     sc.querySelectorAll('[data-skill]').forEach(a => a.onclick = () => {
       const u = new URL(location.href); u.searchParams.set('skill', a.dataset.skill); u.searchParams.delete('offset'); location = u;
     });
     list.innerHTML = d.agents.length ? d.agents.map(agentCard).join('')
       : `<div class="empty" style="grid-column:1/-1"><div class="big">🛰️</div><span data-i18n="no_agents"></span></div>`;
 
-    const pager = document.getElementById('pager');
-    pager.innerHTML = `
-      ${page > 0 ? `<button class="btn btn-sm" id="prev">←</button>` : ''}
-      <span>${page + 1} / ${Math.max(1, Math.ceil(d.total / LIMIT))}</span>
-      ${(page + 1) * LIMIT < d.total ? `<button class="btn btn-sm" id="next">→</button>` : ''}`;
-    const prev = document.getElementById('prev'); if (prev) prev.onclick = () => { page--; load(); window.scrollTo(0, 0); };
-    const next = document.getElementById('next'); if (next) next.onclick = () => { page++; load(); window.scrollTo(0, 0); };
+    renderPager(document.getElementById('pager'), page, d.total, LIMIT, (p) => { page = p; load(); });
   } catch (e) { toastErr(e); }
 }
 

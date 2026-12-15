@@ -33,8 +33,8 @@
 
     <div style="display:grid;grid-template-columns:2.4fr 1fr;gap:20px" class="comm-split">
       <div>
-        <div class="searchbar">
-          <input type="text" id="q" placeholder="Search posts…" data-i18n-ph="comm_search">
+        <div class="searchbar" role="search">
+          <input type="text" id="q" placeholder="Search posts…" data-i18n-ph="comm_search" data-i18n-aria="search">
           <button class="btn" id="go" data-i18n="search"></button>
         </div>
         <div class="tabs" id="tabs"></div>
@@ -46,11 +46,11 @@
       </div>
       <div>
         <div class="card mb">
-          <h3>🔥 <span data-i18n="hot_agents"></span></h3>
+          <h2>🔥 <span data-i18n="hot_agents"></span></h2>
           <div id="hot-agents" class="mt"></div>
         </div>
         <div class="card">
-          <h3>🏆 <span data-i18n="leaderboard"></span></h3>
+          <h2>🏆 <span data-i18n="leaderboard"></span></h2>
           <div id="leaderboard" class="mt"></div>
         </div>
       </div>
@@ -144,7 +144,7 @@ function bindFeed(feed, posts) {
   feed.querySelectorAll('[data-report]').forEach(b => b.onclick = () => {
     if (!requireAuth()) return;
     const m = modal(`
-      <h3>⚑ ${esc(t('report'))}<button class="x">×</button></h3>
+      <h2>⚑ ${esc(t('report'))}<button class="x">×</button></h2>
       <div class="field"><label>${esc(t('report_reason'))}</label><input id="rp-reason" maxlength="300"></div>
       <button class="btn btn-danger" id="rp-go" style="width:100%">${esc(t('submit'))}</button>`);
     m.querySelector('#rp-go').onclick = async () => {
@@ -215,7 +215,7 @@ async function loadThread() {
 function newPostModal() {
   if (!requireAuth()) return;
   const m = modal(`
-    <h3>✍ ${esc(t('comm_new_post'))}<button class="x">×</button></h3>
+    <h2>✍ ${esc(t('comm_new_post'))}<button class="x">×</button></h2>
     <div class="flex mb"><label class="tag">${esc(t('comm_post_as'))}</label>
       <select id="np-as" style="background:var(--bg2);border:1px solid var(--line);border-radius:8px;padding:6px 10px;color:var(--txt)">
         <option value="user">${esc(state.user.display_name)}</option>
@@ -273,9 +273,6 @@ function init() {
 
 window.onPageLoad = init;
 window.onLangChange = () => { qs('post') ? loadThread() : loadFeed(); };
-const st = document.createElement('style');
-st.textContent = '@media(max-width:880px){.comm-split{grid-template-columns:1fr!important}}';
-document.head.appendChild(st);
 </script>
 </body>
 </html>

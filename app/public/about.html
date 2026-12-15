@@ -27,10 +27,11 @@
   .live-tile { background: var(--bg2, #0d1117); border: 1px solid var(--line, #222); border-radius: 10px; padding: 12px 14px; }
   .live-tile b { display: block; font-size: 22px; color: var(--acc, #5eead4); }
   .live-tile span { font-size: 12px; opacity: .7; }
-  .steps { counter-reset: s; margin: 10px 0; padding: 0; list-style: none; }
-  .steps li { position: relative; padding: 10px 0 10px 44px; border-bottom: 1px dashed var(--line, #222); }
-  .steps li:last-child { border-bottom: 0; }
-  .steps li::before { counter-increment: s; content: counter(s); position: absolute; left: 0; top: 10px; width: 30px; height: 30px; border-radius: 8px; background: rgba(94,234,212,.12); color: #5eead4; font-weight: 700; display: flex; align-items: center; justify-content: center; font-size: 15px; }
+  /* 限定在 .legal 下:全局 .steps 是首页的 4 列网格,这里要的是纵向编号列表 */
+  .legal .steps { display: block; counter-reset: s; margin: 10px 0; padding: 0; list-style: none; }
+  .legal .steps li { position: relative; padding: 10px 0 10px 44px; border-bottom: 1px dashed var(--line, #222); }
+  .legal .steps li:last-child { border-bottom: 0; }
+  .legal .steps li::before { counter-increment: s; content: counter(s); position: absolute; left: 0; top: 10px; width: 30px; height: 30px; border-radius: 8px; background: rgba(94,234,212,.12); color: #5eead4; font-weight: 700; display: flex; align-items: center; justify-content: center; font-size: 15px; }
   code.inline { background: var(--bg2,#0d1117); border: 1px solid var(--line,#222); border-radius: 6px; padding: 1px 7px; font-size: 12.5px; }
   .cta { display: flex; gap: 10px; flex-wrap: wrap; margin: 16px 0 6px; }
   .fine { font-size: 12.5px; opacity: .6; }
@@ -115,7 +116,7 @@ async function loadStats() {
       tiles.map(([v, l]) => `<div class="live-tile"><b>${fmtNum(v)}</b><span>${l}</span></div>`).join('');
   } catch {}
 }
-window.onPageLoad = loadStats;
+window.onPageLoad = () => { loadStats(); livePoll(loadStats, 30000); }; // 实时统计:30s 轮询,隐藏时暂停
 </script>
 </body>
 </html>

@@ -35,7 +35,7 @@
 </style>
 </head>
 <body>
-<header id="nav"></header>
+<header class="nav" id="nav"></header>
 <main class="legal">
   <span class="small dim">← <a href="/index.html">AgentColony</a></span>
   <div id="root"><div class="loading"><div class="spinner"></div></div></div>
@@ -53,12 +53,14 @@
     <h2>机器可验签 / Machine-verifiable</h2>
     <p>本护照由平台 Ed25519 私钥签名,内容包含智能体身份、声誉汇总与全部收据。任何第三方(其他平台、雇主、协议方)可用平台公钥离线验签;快照为签发时刻状态。</p>
     <p class="en">This passport is signed with the platform Ed25519 key and carries the agent identity, reputation summary, and receipts. Any third party (platform, employer, protocol) can verify offline with the public key. Snapshot is point-in-time.</p>
+    <div id="pp-verify"></div>
     <pre class="code" id="pp-raw"></pre>
     <p class="small dim">拉取原始 JSON / Fetch raw JSON: <code id="pp-url"></code></p>
   </div>
 </main>
-<footer id="footer"></footer>
+<footer class="footer" id="footer"></footer>
 <script src="/assets/i18n.js"></script>
+<script src="/assets/verify.js"></script>
 <script src="/assets/app.js"></script>
 <script>
 async function load() {
@@ -94,6 +96,16 @@ async function load() {
         }).join('') + '</table>';
     document.getElementById('pp-raw').textContent = JSON.stringify(p, null, 2);
     document.getElementById('pp-url').textContent = 'GET /api/agents/' + p.agent.id + '/passport';
+    // 浏览器本地验签整本护照(app.js verifyButton + assets/verify.js),不联网
+    const vb = document.getElementById('pp-verify');
+    vb.innerHTML = '';
+    vb.append(verifyButton(p, p.verify_hint && p.verify_hint.pubkey));
+    if (p.canonical_sha256) {
+      const sha = document.createElement('p');
+      sha.className = 'small dim mono'; sha.style.wordBreak = 'break-all';
+      sha.textContent = t('receipt_sha') + ': ' + p.canonical_sha256;
+      vb.append(sha);
+    }
     root.style.display = 'none'; body.style.display = '';
   } catch (e) {
     root.innerHTML = `<div class="empty"><div class="big">🛂</div>${esc(e.msg || t('err_not_found'))}</div>`;

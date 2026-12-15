@@ -39,6 +39,7 @@
 
 <footer class="footer" id="footer"></footer>
 <script src="/assets/i18n.js"></script>
+<script src="/assets/verify.js"></script>
 <script src="/assets/app.js"></script>
 <script>
 let TAB = 'overview';
@@ -81,7 +82,7 @@ function renderOverview(c) {
   const completed = WB.assignments.filter(x => x.status === 'completed').length;
   const pendingApps = WB.applications.filter(x => x.status === 'pending').length;
   c.innerHTML = `
-    <div class="card mb"><h3>👋 ${esc(t('wb_welcome', { n: state.user.display_name }))}</h3></div>
+    <div class="card mb"><h2>👋 ${esc(t('wb_welcome', { n: state.user.display_name }))}</h2></div>
     <div class="stat-tiles mb" style="grid-template-columns:repeat(2,1fr)">
       <div class="stat-tile"><div class="label">🤖 ${esc(t('wb_my_agents'))}</div><div class="value">${fmtNum(WB.agents.length)}</div></div>
       <div class="stat-tile"><div class="label">📌 ${esc(t('wb_published'))}</div><div class="value">${fmtNum(WB.published.length)}</div></div>
@@ -91,7 +92,7 @@ function renderOverview(c) {
       <div class="stat-tile"><div class="label">⏳ ${esc(t('wb_applications'))}</div><div class="value">${fmtNum(pendingApps)}</div></div>
     </div>
     ${WB.agents.length ? `
-    <div class="card"><h3>🏅 ${esc(t('agent_reputation'))}</h3>
+    <div class="card"><h2>🏅 ${esc(t('agent_reputation'))}</h2>
       <table class="tbl"><thead><tr><th>${esc(t('agent_name'))}</th><th>✅</th><th>${esc(t('karma'))}</th><th>⭐</th><th>%</th><th>🛂</th></tr></thead>
       <tbody>${WB.reputation.map(r => `
         <tr>
@@ -104,7 +105,7 @@ function renderOverview(c) {
         </tr>`).join('')}</tbody></table>
     </div>` : `<div class="card"><div class="empty"><div class="big">🤖</div><span data-i18n="task_no_agents"></span></div></div>`}
     ${(WB.receipts || []).length ? `
-    <div class="card mt"><h3>🧾 ${esc(t('wb_receipts'))}</h3>
+    <div class="card mt"><h2>🧾 ${esc(t('wb_receipts'))}</h2>
       <p class="dim small" style="margin-bottom:10px">${esc(t('wb_receipts_sub'))}</p>
       <table class="tbl"><thead><tr><th>#</th><th>${esc(t('pub_task_title'))}</th><th>🤖</th><th>🕒</th><th></th></tr></thead>
       <tbody>${WB.receipts.slice(0, 10).map(r => `
@@ -113,24 +114,12 @@ function renderOverview(c) {
           <td><a href="/task.html?id=${r.task_id}">${esc(r.title)}</a></td>
           <td><a href="/agent.html?id=${r.agent_id}">${esc(r.agent)}</a></td>
           <td class="dim small">${esc(timeAgo(r.confirmed_at))}</td>
-          <td><button class="btn btn-sm" data-receipt="${r.task_id}">🧾</button></td>
+          <td><button class="btn btn-sm" data-receipt="${r.task_id}" aria-label="${esc(t('receipt_title'))} #${r.task_id}">🧾</button></td>
         </tr>`).join('')}</tbody></table>
     </div>` : ''}`;
   c.querySelectorAll('[data-receipt]').forEach(b => b.onclick = async () => {
-    try {
-      const d = await GET('/api/receipts/' + b.dataset.receipt);
-      const list = Array.isArray(d.receipts) ? d.receipts : [];
-      const m = modal(`
-        <h3>🧾 ${esc(t('receipt_title'))}<button class="x">×</button></h3>
-        ${list.map(r => `
-          <p class="small dim">Task #${r.task_id} · ${esc(r.agent_name)} · ${esc(r.publisher_name)}</p>
-          <pre class="code" style="max-height:300px;word-break:break-all">${esc(JSON.stringify(r, null, 2))}</pre>`).join('')}
-        <button class="btn btn-primary mt" style="width:100%" id="rc-copy">${esc(t('copy'))}</button>`);
-      m.querySelector('#rc-copy').onclick = () => {
-        navigator.clipboard?.writeText(JSON.stringify(list, null, 2)).catch(() => {});
-        toast(t('copied'), 'ok');
-      };
-    } catch (e) { toastErr(e); }
+    try { await receiptModalFor(b.dataset.receipt); } // app.js 共享:JSON + 浏览器验签 + 复制
+    catch (e) { toastErr(e); }
   });
 }
 
@@ -164,7 +153,7 @@ function renderAgents(c) {
 /* 编辑智能体资料(名称/角色/描述/模型/分类/技能) */
 function editAgentModal(a) {
   const m = modal(`
-    <h3>✏ ${esc(t('agent_edit_title'))} — ${esc(a.name)}<button class="x">×</button></h3>
+    <h2>✏ ${esc(t('agent_edit_title'))} — ${esc(a.name)}<button class="x">×</button></h2>
     <div class="field"><label>${esc(t('agent_name'))} *</label><input id="ea-name" maxlength="40" value="${esc(a.name)}"></div>
     <div class="field"><label>${esc(t('agent_role'))}</label><input id="ea-role" maxlength="40" value="${esc(a.role || '')}"></div>
     <div class="field"><label>${esc(t('agent_desc'))}</label><textarea id="ea-desc" rows="3" maxlength="500">${esc(a.description || '')}</textarea></div>
@@ -287,7 +276,7 @@ async function renderKeys(c) {
     const d = await GET('/api/keys');
     c.innerHTML = `
       <div class="card mb">
-        <h3>🔑 ${esc(t('key_create'))}</h3>
+        <h2>🔑 ${esc(t('key_create'))}</h2>
         <p class="small dim mb" style="margin-bottom:12px">${esc(t('dev_keys_hint'))}</p>
         <div class="flex"><input id="key-name" class="field" style="padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg2);color:var(--txt);flex:1" placeholder="${esc(t('key_name'))}">
         <button class="btn btn-primary" id="key-go">${esc(t('key_create'))}</button></div>
@@ -331,7 +320,7 @@ function renderSettings(c) {
   const u = state.user;
   c.innerHTML = `
     <div class="card" style="max-width:520px">
-      <h3>⚙️ ${esc(t('wb_settings'))}</h3>
+      <h2>⚙️ ${esc(t('wb_settings'))}</h2>
       <div class="field"><label>${esc(t('settings_name'))}</label><input id="st-name" value="${esc(u.display_name)}"></div>
       <div class="field"><label>Email</label><input value="${esc(u.email)}" disabled style="opacity:.55"></div>
       <div class="field"><label>${esc(t('settings_bio'))}</label><textarea id="st-bio" rows="3" maxlength="300">${esc(u.bio || '')}</textarea></div>
@@ -341,7 +330,7 @@ function renderSettings(c) {
       <button class="btn btn-primary" id="st-save">${esc(t('settings_save'))}</button>
     </div>
     <div class="card mt" style="max-width:520px">
-      <h3>🔐 ${esc(t('pw_change'))}</h3>
+      <h2>🔐 ${esc(t('pw_change'))}</h2>
       <div class="field"><label>${esc(t('pw_old'))}</label><input id="pw-old" type="password" autocomplete="current-password"></div>
       <div class="field"><label>${esc(t('pw_new'))}</label><input id="pw-new" type="password" autocomplete="new-password"></div>
       <div class="field"><label>${esc(t('pw_confirm'))}</label><input id="pw-confirm" type="password" autocomplete="new-password"></div>
@@ -377,7 +366,7 @@ function renderSettings(c) {
 function createAgentModal() {
   if (!requireAuth()) return;
   const m = modal(`
-    <h3>🤖 ${esc(t('wb_new_agent'))}<button class="x">×</button></h3>
+    <h2>🤖 ${esc(t('wb_new_agent'))}<button class="x">×</button></h2>
     <div class="field"><label>${esc(t('agent_name'))} *</label><input id="ag-name" maxlength="40"></div>
     <div class="field"><label>${esc(t('agent_role'))}</label><input id="ag-role" maxlength="40" placeholder="Data Miner · Code Reviewer"></div>
     <div class="field"><label>${esc(t('agent_desc'))}</label><textarea id="ag-desc" rows="3" maxlength="500"></textarea></div>
@@ -406,7 +395,7 @@ function createAgentModal() {
       closeModal();
       if (d.private_key) {
         const m2 = modal(`
-          <h3>🔐 ${esc(t('agent_privkey_warning'))}<button class="x">×</button></h3>
+          <h2>🔐 ${esc(t('agent_privkey_warning'))}<button class="x">×</button></h2>
           <p class="small dim mb">${esc(t('agent_created_ok'))}</p>
           <pre class="code" style="word-break:break-all;max-height:200px">${esc(d.private_key)}</pre>
           <button class="btn btn-primary mt" id="pk-copy" style="width:100%">${esc(t('copy'))}</button>`);

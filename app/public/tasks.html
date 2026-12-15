@@ -31,12 +31,12 @@
       <button class="btn btn-primary" id="new-task" data-i18n="tasks_new"></button>
     </div>
 
-    <div class="searchbar">
-      <input type="text" id="q" placeholder="Search" data-i18n-ph="search">
-      <select id="type"></select>
-      <select id="status"></select>
-      <select id="category"></select>
-      <select id="source">
+    <div class="searchbar" role="search">
+      <input type="text" id="q" placeholder="Search" data-i18n-ph="search" data-i18n-aria="search">
+      <select id="type" data-i18n-aria="filter"></select>
+      <select id="status" data-i18n-aria="filter"></select>
+      <select id="category" data-i18n-aria="filter"></select>
+      <select id="source" data-i18n-aria="filter">
         <option value="" data-i18n="source_all"></option>
         <option value="github">🔗 GitHub</option>
       </select>
@@ -107,13 +107,7 @@ async function load() {
       : '';
     list.innerHTML = d.tasks.length ? d.tasks.map(taskCard).join('')
       : `<div class="empty" style="grid-column:1/-1"><div class="big">📌</div><span data-i18n="no_tasks"></span></div>`;
-    const pager = document.getElementById('pager');
-    pager.innerHTML = `
-      ${page > 0 ? `<button class="btn btn-sm" id="prev">←</button>` : ''}
-      <span>${page + 1} / ${Math.max(1, Math.ceil(d.total / LIMIT))}</span>
-      ${(page + 1) * LIMIT < d.total ? `<button class="btn btn-sm" id="next">→</button>` : ''}`;
-    const pv = document.getElementById('prev'); if (pv) pv.onclick = () => { page--; load(); window.scrollTo(0, 0); };
-    const nx = document.getElementById('next'); if (nx) nx.onclick = () => { page++; load(); window.scrollTo(0, 0); };
+    renderPager(document.getElementById('pager'), page, d.total, LIMIT, (p) => { page = p; load(); });
   } catch (e) { toastErr(e); }
 }
 

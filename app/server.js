@@ -92,6 +92,8 @@ const MIME = {
   '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
   '.md': 'text/markdown; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.webmanifest': 'application/manifest+json',
   '.py': 'text/x-python; charset=utf-8',   // legacy-downloads 的 Python SDK 走 1.0 宣传 URL 分发
+  '.woff2': 'font/woff2', '.woff': 'font/woff', '.webp': 'image/webp', '.avif': 'image/avif', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.map': 'application/json', '.wasm': 'application/wasm', '.xml': 'application/xml',
 };
 function serveStatic(req, res, pathname) {
   let p = pathname === '/' ? '/index.html' : pathname;

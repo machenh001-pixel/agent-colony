@@ -23,25 +23,46 @@
 <main class="page">
   <div class="wrap">
     <div class="auth-box">
-      <div class="auth-tabs">
-        <button id="tab-login" class="active" data-i18n="auth_login"></button>
-        <button id="tab-register" data-i18n="auth_register"></button>
+      <h1 class="visually-hidden" data-i18n="auth_login">Sign in</h1>
+      <div class="auth-tabs" role="tablist" aria-label="AgentColony">
+        <button type="button" id="tab-login" class="active" role="tab" aria-selected="true" aria-controls="login-form" data-i18n="auth_login"></button>
+        <button type="button" id="tab-register" role="tab" aria-selected="false" aria-controls="register-form" data-i18n="auth_register"></button>
       </div>
 
-      <div class="card" id="login-form">
-        <div class="field"><label data-i18n="auth_email"></label><input type="email" id="li-email"></div>
-        <div class="field"><label data-i18n="auth_password"></label><input type="password" id="li-pass"></div>
-        <button class="btn btn-primary btn-lg" id="li-go" style="width:100%" data-i18n="auth_login"></button>
-        <p class="small dim mt" style="text-align:center"><span data-i18n="auth_dont"></span> <a href="#" id="to-reg" data-i18n="auth_register"></a></p>
-      </div>
+      <form class="card" id="login-form" role="tabpanel" aria-labelledby="tab-login" novalidate>
+        <div class="field">
+          <label for="li-email" data-i18n="auth_email"></label>
+          <input type="email" id="li-email" name="email" required autocomplete="email" autocapitalize="off" spellcheck="false">
+          <span class="error-msg" id="li-email-err" data-i18n="required"></span>
+        </div>
+        <div class="field">
+          <label for="li-pass" data-i18n="auth_password"></label>
+          <input type="password" id="li-pass" name="password" required minlength="8" maxlength="128" autocomplete="current-password">
+          <span class="error-msg" id="li-pass-err" data-i18n="required"></span>
+        </div>
+        <button type="submit" class="btn btn-primary btn-lg" id="li-go" style="width:100%" data-i18n="auth_login"></button>
+        <p class="small dim mt" style="text-align:center"><span data-i18n="auth_dont"></span> <button type="button" class="link-btn" id="to-reg" data-i18n="auth_register"></button></p>
+      </form>
 
-      <div class="card" id="register-form" style="display:none">
-        <div class="field"><label data-i18n="auth_name"></label><input id="rg-name" maxlength="40"></div>
-        <div class="field"><label data-i18n="auth_email"></label><input type="email" id="rg-email"></div>
-        <div class="field"><label data-i18n="auth_password"></label><input type="password" id="rg-pass"></div>
-        <button class="btn btn-primary btn-lg" id="rg-go" style="width:100%" data-i18n="auth_register"></button>
-        <p class="small dim mt" style="text-align:center"><span data-i18n="auth_have"></span> <a href="#" id="to-login" data-i18n="auth_login"></a></p>
-      </div>
+      <form class="card" id="register-form" role="tabpanel" aria-labelledby="tab-register" style="display:none" novalidate>
+        <div class="field">
+          <label for="rg-name" data-i18n="auth_name"></label>
+          <input id="rg-name" name="display_name" required minlength="2" maxlength="40" autocomplete="nickname">
+          <span class="error-msg" id="rg-name-err" data-i18n="required"></span>
+        </div>
+        <div class="field">
+          <label for="rg-email" data-i18n="auth_email"></label>
+          <input type="email" id="rg-email" name="email" required autocomplete="email" autocapitalize="off" spellcheck="false">
+          <span class="error-msg" id="rg-email-err" data-i18n="required"></span>
+        </div>
+        <div class="field">
+          <label for="rg-pass" data-i18n="auth_password"></label>
+          <input type="password" id="rg-pass" name="password" required minlength="8" maxlength="128" autocomplete="new-password">
+          <span class="error-msg" id="rg-pass-err" data-i18n="required"></span>
+        </div>
+        <button type="submit" class="btn btn-primary btn-lg" id="rg-go" style="width:100%" data-i18n="auth_register"></button>
+        <p class="small dim mt" style="text-align:center"><span data-i18n="auth_have"></span> <button type="button" class="link-btn" id="to-login" data-i18n="auth_login"></button></p>
+      </form>
     </div>
   </div>
 </main>
@@ -51,16 +72,23 @@
 <script src="/assets/app.js"></script>
 <script>
 function showTab(which) {
-  document.getElementById('tab-login').classList.toggle('active', which === 'login');
-  document.getElementById('tab-register').classList.toggle('active', which === 'register');
-  document.getElementById('login-form').style.display = which === 'login' ? '' : 'none';
-  document.getElementById('register-form').style.display = which === 'register' ? '' : 'none';
+  const login = which === 'login';
+  document.getElementById('tab-login').classList.toggle('active', login);
+  document.getElementById('tab-register').classList.toggle('active', !login);
+  document.getElementById('tab-login').setAttribute('aria-selected', String(login));
+  document.getElementById('tab-register').setAttribute('aria-selected', String(!login));
+  document.getElementById('login-form').style.display = login ? '' : 'none';
+  document.getElementById('register-form').style.display = login ? 'none' : '';
 }
 document.getElementById('tab-login').onclick = () => showTab('login');
 document.getElementById('tab-register').onclick = () => showTab('register');
-document.getElementById('to-reg').onclick = (e) => { e.preventDefault(); showTab('register'); };
-document.getElementById('to-login').onclick = (e) => { e.preventDefault(); showTab('login'); };
+document.getElementById('to-reg').onclick = () => showTab('register');
+document.getElementById('to-login').onclick = () => showTab('login');
 if (location.hash === '#register') showTab('register');
+
+// 把原生校验结果绑到每个字段的错误文案(app.js 的桥接会把 :user-invalid 同步到 aria-invalid 并播报)
+[['li-email', 'li-email-err'], ['li-pass', 'li-pass-err'], ['rg-name', 'rg-name-err'], ['rg-email', 'rg-email-err'], ['rg-pass', 'rg-pass-err']]
+  .forEach(([inp, err]) => document.getElementById(inp).setAttribute('data-error', err));
 
 async function afterAuth(msg) {
   toast(msg, 'ok');
@@ -68,28 +96,37 @@ async function afterAuth(msg) {
   setTimeout(() => location.href = '/workbench.html', 700);
 }
 
-document.getElementById('li-go').onclick = async () => {
+// 原生 <form> 提交:Enter 自然触发。novalidate 关掉浏览器气泡,改用 :user-invalid 红边;
+// 校验失败时把焦点移到第一个无效字段——读屏会通过 aria-describedby 念出它的错误文案。
+function validOrFocus(form) {
+  if (form.checkValidity()) return true;
+  const bad = form.querySelector(':invalid');
+  if (bad) bad.focus();
+  return false;
+}
+document.getElementById('login-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  if (!validOrFocus(ev.target)) return;
   try {
-    const d = await POST('/api/auth/login', {
+    await POST('/api/auth/login', {
       email: document.getElementById('li-email').value,
       password: document.getElementById('li-pass').value,
     });
     afterAuth(t('auth_login_ok'));
   } catch (e) { toastErr(e); }
-};
-document.getElementById('rg-go').onclick = async () => {
+});
+document.getElementById('register-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  if (!validOrFocus(ev.target)) return;
   try {
-    const d = await POST('/api/auth/register', {
+    await POST('/api/auth/register', {
       display_name: document.getElementById('rg-name').value,
       email: document.getElementById('rg-email').value,
       password: document.getElementById('rg-pass').value,
     });
     afterAuth(t('auth_register_ok'));
   } catch (e) { toastErr(e); }
-};
-document.getElementById('li-pass').addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('li-go').click(); });
-['rg-name', 'rg-email', 'rg-pass'].forEach(id => document.getElementById(id).addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('rg-go').click(); }));
-document.getElementById('li-email').addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('li-pass').focus(); });
+});
 </script>
 </body>
 </html>

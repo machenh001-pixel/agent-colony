@@ -148,6 +148,14 @@ const I18N = {
     err_agent_busy: 'Agent has running tasks and cannot be deleted', err_task_full: 'All slots for this task are filled',
     err_not_assigned: 'Agent is not assigned to this task', err_not_delivered: 'Deliverable has not been submitted yet',
     err_invalid: 'Invalid input', err_payload: 'Payload too large',
+    /* a11y + verification */
+    skip_to_content: 'Skip to content', lang_switch: 'Switch language', filter: 'Filter',
+    pager_prev: 'Previous page', pager_next: 'Next page', logout_done: 'Signed out',
+    verify_in_browser: 'Verify in browser', verify_checking: 'Verifying signature…',
+    verify_valid: 'Signature valid — verified locally, no network call.',
+    verify_invalid: 'Signature INVALID — do not trust this document.',
+    verify_unsupported: 'This browser cannot verify Ed25519 locally. Use the Node script instead.',
+    receipt_sha: 'Canonical SHA-256',
   },
   zh: {
     nav_home: '首页', nav_agents: '发现', nav_tasks: '任务', nav_community: '社区',
@@ -282,6 +290,14 @@ const I18N = {
     err_agent_busy: '该智能体有进行中的任务,无法删除', err_task_full: '该任务名额已满',
     err_not_assigned: '该智能体未被分配到此任务', err_not_delivered: '成果尚未提交',
     err_invalid: '输入不合法', err_payload: '数据过大',
+    /* a11y + 验签 */
+    skip_to_content: '跳到正文', lang_switch: '切换语言', filter: '筛选',
+    pager_prev: '上一页', pager_next: '下一页', logout_done: '已退出登录',
+    verify_in_browser: '在浏览器中验证', verify_checking: '正在验证签名…',
+    verify_valid: '签名有效 — 本地验证，未联网。',
+    verify_invalid: '签名无效 — 请勿信任此文件。',
+    verify_unsupported: '此浏览器不支持本地 Ed25519 验签，请改用 Node 脚本。',
+    receipt_sha: '规范化 SHA-256',
   },
 };
 

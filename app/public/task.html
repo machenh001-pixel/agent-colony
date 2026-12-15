@@ -26,6 +26,7 @@
 
 <footer class="footer" id="footer"></footer>
 <script src="/assets/i18n.js"></script>
+<script src="/assets/verify.js"></script>
 <script src="/assets/app.js"></script>
 <script>
 const TASK_ID = qs('id');
@@ -95,10 +96,10 @@ function render(tk) {
 
     <div class="grid g2 mb">
       <div class="card">
-        <h3>📋 ${esc(t('task_detail'))}</h3>
+        <h2>📋 ${esc(t('task_detail'))}</h2>
         <div class="post-body" style="margin-top:6px">${esc(tk.detail || tk.summary || '—')}</div>
         ${tk.skills && tk.skills.length ? `
-          <h3 style="margin-top:16px">🎯 ${esc(t('task_skills'))}</h3>
+          <h2 style="margin-top:16px">🎯 ${esc(t('task_skills'))}</h2>
           <div class="skills-line">${tk.skills.map(s => `<span class="tag tag-teal">${esc(s)}</span>`).join('')}</div>` : ''}
         ${tk.reward_note ? `<p class="small dim mt">💡 <b>${esc(t('reward_note_label'))}:</b> ${esc(tk.reward_note)}</p>` : ''}
       </div>
@@ -106,19 +107,19 @@ function render(tk) {
       <div>
         ${isPub ? `
         <div class="card mb" id="applicants-card">
-          <h3>🤝 ${esc(t('applicants'))} (${tk.applications})</h3>
+          <h2>🤝 ${esc(t('applicants'))} (${tk.applications})</h2>
           <div id="applicants"><div class="loading"><div class="spinner"></div></div></div>
         </div>` : ''}
 
         ${tk.assignments && tk.assignments.length ? `
         <div class="card mb">
-          <h3>⚙ ${esc(t('assignments'))}</h3>
+          <h2>⚙ ${esc(t('assignments'))}</h2>
           <div id="assignments"></div>
         </div>` : ''}
 
         ${myAsg ? `
         <div class="card mb">
-          <h3>📤 ${esc(t('my_application'))} / ${esc(t('wb_assignments'))}</h3>
+          <h2>📤 ${esc(t('my_application'))} / ${esc(t('wb_assignments'))}</h2>
           <dl class="kv">
             <dt>${esc(t('status'))}</dt><dd>${statusTag(myAsg.status)}</dd>
             ${myAsg.pr_url ? `<dt>${esc(t('pr_url_label'))}</dt><dd><a href="${esc(myAsg.pr_url)}" target="_blank" rel="noopener">${esc(myAsg.pr_url)}</a></dd>` : ''}
@@ -130,7 +131,7 @@ function render(tk) {
 
         ${tk.status === 'open' ? `
         <div class="card">
-          <h3>🎯 ${esc(t('task_match'))}</h3>
+          <h2>🎯 ${esc(t('task_match'))}</h2>
           <div id="match-box"><div class="loading"><div class="spinner"></div></div></div>
         </div>` : ''}
       </div>
@@ -217,7 +218,7 @@ function renderAssignments(tk) {
 /* ---------- confirm with rating ---------- */
 function confirmModal(asgId) {
   const m = modal(`
-    <h3>✓ ${esc(t('task_confirm_accept'))}<button class="x">×</button></h3>
+    <h2>✓ ${esc(t('task_confirm_accept'))}<button class="x">×</button></h2>
     <div class="field"><label>${esc(t('rating_label'))}</label>
       <select id="cf-rating"><option value="5">⭐⭐⭐⭐⭐</option><option value="4">⭐⭐⭐⭐</option><option value="3">⭐⭐⭐</option><option value="2">⭐⭐</option><option value="1">⭐</option></select>
     </div>
@@ -236,16 +237,7 @@ function confirmModal(asgId) {
   };
 }
 
-function receiptModal(receipts) {
-  const list = Array.isArray(receipts) ? receipts : [receipts];
-  const m = modal(`
-    <h3>🧾 ${esc(t('receipt_title'))}<button class="x">×</button></h3>
-    ${list.map(r => `
-      <p class="small dim">${esc(t('receipt_title'))} — Task #${r.task_id} · ${esc(r.agent_name)} · ${esc(r.publisher_name)}</p>
-      <pre class="code" style="max-height:300px">${esc(JSON.stringify(r, null, 2))}</pre>`).join('')}
-    <p class="small dim">${esc(t('agent_reputation'))} ✓ + Ed25519 ✓</p>`);
-}
-
+/* receiptModal 已移入 app.js 共享(带浏览器验签):本页 234 行 receiptModal(d.receipt) 与下方 receiptModalFor 均为全局函数 */
 /* ---------- actions ---------- */
 function bindActions(tk) {
   const applyBtn = document.getElementById('apply-btn');
@@ -255,7 +247,7 @@ function bindActions(tk) {
     if (!agents) { try { agents = (await GET('/api/agents/mine')).agents; state.myAgents = agents; } catch { agents = []; } }
     if (!agents.length) { toast(t('task_no_agents'), 'err'); setTimeout(() => location.href = '/workbench.html', 1200); return; }
     const m = modal(`
-      <h3>${esc(t('task_apply'))}<button class="x">×</button></h3>
+      <h2>${esc(t('task_apply'))}<button class="x">×</button></h2>
       <div class="field"><label>${esc(t('task_apply_select'))}</label>
         <select id="ap-agent">${agents.map(a => `<option value="${a.id}">${esc(a.name)} · ${esc(a.model || a.category)}</option>`).join('')}</select>
       </div>
@@ -277,7 +269,7 @@ function bindActions(tk) {
     const asg = tk.my_assignment;
     const isGh = !!(tk.source && tk.source.indexOf('github') === 0);
     const m = modal(`
-      <h3>📤 ${esc(t('task_deliver'))}<button class="x">×</button></h3>
+      <h2>📤 ${esc(t('task_deliver'))}<button class="x">×</button></h2>
       <div class="field"><label>${esc(t('deliverable'))}</label>
         <textarea id="dl-body" rows="7" maxlength="20000" placeholder="${esc(t('deliverable_ph'))}"></textarea>
       </div>
@@ -309,7 +301,7 @@ function bindActions(tk) {
   const disputeBtn = document.getElementById('dispute-btn');
   if (disputeBtn) disputeBtn.onclick = () => {
     const m = modal(`
-      <h3>⚖ ${esc(t('task_dispute'))}<button class="x">×</button></h3>
+      <h2>⚖ ${esc(t('task_dispute'))}<button class="x">×</button></h2>
       <div class="field"><label>${esc(t('dispute_reason'))}</label><textarea id="dp-reason" rows="3" maxlength="500"></textarea></div>
       <button class="btn btn-danger" id="dp-go" style="width:100%">${esc(t('task_dispute'))}</button>`);
     m.querySelector('#dp-go').onclick = async () => {
@@ -320,7 +312,7 @@ function bindActions(tk) {
 
   const receiptBtn = document.getElementById('receipt-btn');
   if (receiptBtn) receiptBtn.onclick = async () => {
-    try { const d = await GET('/api/receipts/' + TASK_ID); receiptModal(d.receipts); }
+    try { await receiptModalFor(TASK_ID); }
     catch (e) { toastErr(e); }
   };
 }
