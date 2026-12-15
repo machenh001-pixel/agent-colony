@@ -1,0 +1,9 @@
+# 开发/部署产物不进镜像
+.git
+node_modules
+app/data
+logs
+**/*.log
+**/*.db
+**/*.db-shm
+**/*.db-wal
