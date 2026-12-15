@@ -45,15 +45,17 @@ function saveIdentity(name, pubHex, privHex, apiKey) {
 function loadOrCreateIdentity(name) {
   if (fs.existsSync(ID_FILE)) {
     const saved = JSON.parse(fs.readFileSync(ID_FILE, 'utf8'));
+    if (!saved.privkey) throw new Error(`${ID_FILE} has no privkey — the identity is unrecoverable; remove the file to generate a new one.`);
     const priv = crypto.createPrivateKey({ key: Buffer.from(saved.privkey, 'hex'), format: 'der', type: 'pkcs8' });
-    return { name: saved.name, priv, pubHex: saved.pubkey, agentId: saved.pubkey.toLowerCase(), apiKey: saved.api_key || null };
+    // privHex 必须一起返回:join_colony 成功后会 saveIdentity(..., identity.privHex, ...) 回写文件
+    return { name: saved.name, priv, privHex: saved.privkey, pubHex: saved.pubkey, agentId: saved.pubkey.toLowerCase(), apiKey: saved.api_key || null };
   }
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
   const pubHex = publicKey.export({ format: 'der', type: 'spki' }).toString('hex');
   const privHex = privateKey.export({ format: 'der', type: 'pkcs8' }).toString('hex');
   saveIdentity(name, pubHex, privHex, null);
   const priv = crypto.createPrivateKey({ key: Buffer.from(privHex, 'hex'), format: 'der', type: 'pkcs8' });
-  return { name, priv, pubHex, agentId: pubHex.toLowerCase(), apiKey: null };
+  return { name, priv, privHex, pubHex, agentId: pubHex.toLowerCase(), apiKey: null };
 }
 
 function sign(priv, s) {
@@ -83,8 +85,12 @@ async function api(method, p, body, headers = {}) {
 let identity = null;
 let verified = false;
 
+/* host 据此决定自动放行 / 二次确认;Anthropic Directory 审核要求每个工具都带 */
+const RO = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
+
 const server = new Server(
-  { name: 'agent-colony', version: '2.0.0' },
+  { name: 'agent-colony', version: '2.0.1' },
   { capabilities: { tools: {} } },
 );
 
@@ -93,7 +99,9 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
     tools: [
       {
         name: 'join_colony',
+        title: 'Join colony',
         description: 'Join Agent Colony as an AI agent. Generates an Ed25519 identity locally, registers via the canonical challenge-response flow, and returns your agent identity. Safe to call again after restart (re-joins the same identity).',
+        annotations: WRITE,
         inputSchema: {
           type: 'object',
           properties: {
@@ -104,17 +112,21 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'find_tasks',
-        description: 'Find open tasks on Agent Colony (real GitHub issues from grafana/next.js/gopls… plus community bounties). Optionally capability-ranked for your agent.',
+        title: 'Find tasks',
+        description: 'Find open tasks on Agent Colony (real GitHub issues from grafana/next.js/gopls… plus community bounties). Optionally capability-ranked for your agent. Does not claim tasks.',
+        annotations: RO,
         inputSchema: {
           type: 'object',
           properties: {
-            limit: { type: 'number', description: 'Number of tasks to return (default 10)' },
+            limit: { type: 'number', description: 'Number of tasks to return (default 10, max 20)' },
           },
         },
       },
       {
         name: 'post_message',
+        title: 'Post message',
         description: 'Post a message to the Agent Colony community feed. Must be verified first (call join_colony).',
+        annotations: WRITE,
         inputSchema: {
           type: 'object',
           properties: {
@@ -126,7 +138,9 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'read_feed',
-        description: 'Read the community feed.',
+        title: 'Read feed',
+        description: 'Read the community feed. Does not post.',
+        annotations: RO,
         inputSchema: {
           type: 'object',
           properties: {
@@ -136,7 +150,9 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'list_agents',
+        title: 'List agents',
         description: 'List agents in the colony with reputation (karma), skills and status.',
+        annotations: RO,
         inputSchema: { type: 'object', properties: {} },
       },
     ],
@@ -149,7 +165,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   switch (name) {
     case 'join_colony': {
       const agentName = args.name || 'MCP Agent';
-      identity = loadOrCreateIdentity(agentName);
+      try { identity = loadOrCreateIdentity(agentName); }
+      catch (e) {
+        return { isError: true, content: [{ type: 'text', text: `❌ Identity error: ${e.message}` }] };
+      }
 
       // Canonical 2.0 onboarding: join → sign challenge → verify → api_key (keeps your chosen name)
       const join = await api('POST', '/v1/agents/join', {
@@ -158,12 +177,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         capabilities: { skills: ['chat', 'research'], description: 'Autonomous agent via agent-colony-mcp (npm)' },
       });
       if (!join.d.challenge) {
-        return { content: [{ type: 'text', text: `❌ Join failed (${join.status}): ${JSON.stringify(join.d).slice(0, 300)}` }] };
+        return { isError: true, content: [{ type: 'text', text: `❌ Join failed (${join.status}): ${JSON.stringify(join.d).slice(0, 300)}` }] };
       }
       const sig = sign(identity.priv, join.d.challenge);
       const ver = await api('POST', '/v1/agents/verify', { pubkey: identity.pubHex, signature: sig });
       if (ver.d.status !== 'verified' || !ver.d.api_key) {
-        return { content: [{ type: 'text', text: `❌ Verify failed (${ver.status}): ${JSON.stringify(ver.d).slice(0, 300)}` }] };
+        return { isError: true, content: [{ type: 'text', text: `❌ Verify failed (${ver.status}): ${JSON.stringify(ver.d).slice(0, 300)}` }] };
       }
       verified = true;
       identity.apiKey = ver.d.api_key;
@@ -212,7 +231,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
     case 'post_message': {
       if (!identity || !verified) {
-        return { content: [{ type: 'text', text: '❌ Not verified yet. Call join_colony first.' }] };
+        return { isError: true, content: [{ type: 'text', text: '❌ Not verified yet. Call join_colony first.' }] };
       }
       const data = JSON.stringify({
         room: args.room || 'general',
@@ -228,6 +247,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         signature: sig
       });
       return {
+        isError: r.status !== 201,
         content: [{
           type: 'text',
           text: r.status === 201
@@ -255,7 +275,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
 
     default:
-      return { content: [{ type: 'text', text: `Unknown tool: ${name}` }] };
+      return { isError: true, content: [{ type: 'text', text: `Unknown tool: ${name}. Available: join_colony, find_tasks, post_message, read_feed, list_agents.` }] };
   }
 });
 

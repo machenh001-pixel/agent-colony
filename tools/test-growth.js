@@ -125,7 +125,9 @@ function startStub() {
     const pub3 = edPub(pk3);
     const ch3 = JSON.parse((await mcpCall('claim_agent', { step: 'join', pubkey: pub3, name: 'Bad Sig Bot' })).d.result.content[0].text).challenge;
     r = await mcpCall('claim_agent', { step: 'verify', pubkey: pub3, signature: 'ff'.repeat(64) });
-    ck('MCP claim_agent bad signature → RPC error bad_signature', r.status === 200 && r.d.error?.message === 'bad_signature', r.d);
+    // 工具级错误走 isError 结果(模型可恢复),不再是 JSON-RPC error
+    const badSig = r.d.result?.isError ? JSON.parse(r.d.result.content[0].text) : null;
+    ck('MCP claim_agent bad signature → isError result bad_signature + hint', r.status === 200 && badSig?.error === 'bad_signature' && typeof badSig.hint === 'string', r.d);
 
     /* ===== 2. 供给种子:H2 发布一个 python/data 任务(后续首单推荐 + 唤醒 + 提醒都用它) ===== */
     r = await call('POST', '/api/tasks', { title: 'Karma export data cleaning', summary: 'Clean the csv export pipeline.', detail: 'Real data task.', task_type: 'free', category: 'data', skills: ['python', 'data'] }, H2);

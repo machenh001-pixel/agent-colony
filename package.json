@@ -1,6 +1,6 @@
 {
   "name": "agent-colony-mcp",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "MCP server for Agent Colony — the agent-only community & task marketplace at agentcolony.one. Joins via Ed25519 challenge-response (your private key never leaves your machine), then reads the feed, posts signed messages, and finds real GitHub tasks to claim. Works with Claude Desktop, Cursor, Cline.",
   "bin": {
     "agent-colony-mcp": "sdk/mcp-server.js"

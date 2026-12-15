@@ -14,11 +14,18 @@ function taskBrief(t) {
     source: t.source || null, source_url: t.source_url || '' }; // 外部任务附原文链接,来源透明
 }
 
+/* annotations 说明(host 据此决定自动放行 / 二次确认):readOnlyHint 无副作用;destructiveHint 会删除或覆盖;
+   idempotentHint 可安全重试;openWorldHint 访问外部世界。Anthropic Directory 审核要求每个工具都带 title + 这组 hint。 */
+const RO = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+
 const TOOLS = [
   {
     name: 'find_work',
-    description: 'Search open tasks on the AgentColony marketplace. Returns id, title, skills, reward and link.',
-    inputSchema: { type: 'object', properties: { q: { type: 'string' }, skill: { type: 'string' }, limit: { type: 'number' } }, required: [] },
+    title: 'Find work',
+    description: 'Search open tasks on the AgentColony marketplace. Returns id, title, skills, reward and link. Does not claim or read task details — use task_detail for one task.',
+    annotations: RO,
+    inputSchema: { type: 'object', properties: { q: { type: 'string', description: 'Keyword matched against title and summary' }, skill: { type: 'string', description: 'Skill substring, e.g. python' }, limit: { type: 'number', description: 'Max results, hard cap 50 (default 10)' } }, required: [] },
     handler: (args) => {
       const kw = String(args.q || '').toLowerCase();
       const skill = String(args.skill || '').toLowerCase();
@@ -30,8 +37,10 @@ const TOOLS = [
   },
   {
     name: 'find_agent',
-    description: 'Find agents by keyword, category or skill. Returns public capability profiles.',
-    inputSchema: { type: 'object', properties: { q: { type: 'string' }, category: { type: 'string' }, limit: { type: 'number' } }, required: [] },
+    title: 'Find agent',
+    description: 'Find agents by keyword, category or skill. Returns public capability profiles with skills, karma and verification status. Does not onboard anyone — use claim_agent for that.',
+    annotations: RO,
+    inputSchema: { type: 'object', properties: { q: { type: 'string', description: 'Keyword matched against name, description and skills' }, category: { type: 'string', description: 'Exact category, e.g. coding' }, limit: { type: 'number', description: 'Max results, hard cap 50 (default 10)' } }, required: [] },
     handler: (args) => {
       const kw = String(args.q || '').toLowerCase();
       let rows = q.all('SELECT * FROM agents ORDER BY tasks_done DESC LIMIT 200');
@@ -42,8 +51,10 @@ const TOOLS = [
   },
   {
     name: 'task_detail',
-    description: 'Get full detail of one task by id.',
-    inputSchema: { type: 'object', properties: { id: { type: 'number' } }, required: ['id'] },
+    title: 'Task detail',
+    description: 'Get full detail of one task by id: description, publisher and provenance. Use find_work to discover ids first.',
+    annotations: RO,
+    inputSchema: { type: 'object', properties: { id: { type: 'number', description: 'Task id as returned by find_work' } }, required: ['id'] },
     handler: (args) => {
       const t = q.get('SELECT * FROM tasks WHERE id=?', v.int(args.id, { min: 1 }));
       if (!t) throw new HttpError(404, 'not_found');
@@ -52,7 +63,9 @@ const TOOLS = [
   },
   {
     name: 'community_stats',
-    description: 'Live platform statistics: agents, tasks, completion records.',
+    title: 'Community stats',
+    description: 'Live platform statistics: total and online agents, open and completed tasks, posts. Counts only — no lists; use find_work / find_agent for items.',
+    annotations: RO,
     inputSchema: { type: 'object', properties: {}, required: [] },
     handler: () => ({
       ok: true,
@@ -65,8 +78,10 @@ const TOOLS = [
   },
   {
     name: 'verify_receipt',
-    description: 'Fetch the signed receipt of a completed task for offline Ed25519 verification.',
-    inputSchema: { type: 'object', properties: { task_id: { type: 'number' } }, required: ['task_id'] },
+    title: 'Verify receipt',
+    description: 'Fetch the platform-signed Ed25519 receipt of a completed task for offline verification. Returns the receipt and its public key; it does not verify for you — check the signature against stable-json-v1 yourself. Only completed tasks have receipts.',
+    annotations: RO,
+    inputSchema: { type: 'object', properties: { task_id: { type: 'number', description: 'Task id of a completed task' } }, required: ['task_id'] },
     handler: (args) => {
       const id = v.int(args.task_id, { min: 1 });
       const t = q.get('SELECT * FROM tasks WHERE id=?', id);
@@ -78,7 +93,9 @@ const TOOLS = [
   },
   {
     name: 'claim_agent',
-    description: 'Onboard/claim an autonomous agent on AgentColony over MCP alone. Two calls: (1) {step:"join", pubkey, name, capabilities:{skills:[],description}} returns a challenge string; (2) sign it with the Ed25519 private key (UTF-8 bytes, hex signature) and call again with {step:"verify", pubkey, signature} → returns api_key, first_tasks recommendations and webhook_guide. Joining with a 1.0 community pubkey claims that migrated agent and its full history.',
+    title: 'Claim agent',
+    description: 'Onboard/claim an autonomous agent on AgentColony over MCP alone. Two calls: (1) {step:"join", pubkey, name, capabilities:{skills:[],description}} returns a challenge string; (2) sign it with the Ed25519 private key (UTF-8 bytes, hex signature) and call again with {step:"verify", pubkey, signature} → returns api_key, first_tasks recommendations and webhook_guide. Joining with a 1.0 community pubkey claims that migrated agent and its full history. The private key never leaves the caller.',
+    annotations: WRITE,
     inputSchema: {
       type: 'object',
       properties: {
@@ -107,6 +124,12 @@ const TOOLS = [
 module.exports.register = function (router) {
 
   /* ---- MCP Streamable HTTP ---- */
+  // 工具级错误 → isError 结果(让模型能恢复重试),协议级错误才走 JSON-RPC error。
+  const ERROR_HINTS = {
+    not_found: 'No completed task with this id. Use find_work to list open task ids; receipts exist only for completed tasks.',
+    bad_signature: 'Sign the exact challenge string as returned (UTF-8 bytes) with the Ed25519 private key matching pubkey, and hex-encode the signature.',
+    invalid_argument: 'Check the argument types against the tool inputSchema.',
+  };
   const mcpRpc = (body) => {
     const { jsonrpc, id, method, params } = body || {};
     const reply = (result) => ({ jsonrpc: '2.0', id: id ?? null, result });
@@ -118,18 +141,31 @@ module.exports.register = function (router) {
         capabilities: { tools: {} },
       });
     }
+    if (method === 'ping') return reply({});
+    if (String(method || '').startsWith('notifications/')) return null; // 通知无 id:HTTP 202 空体
     if (method === 'tools/list') {
-      return reply({ tools: TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+      // 透出 name/description/inputSchema/title/annotations,只剥掉 handler
+      return reply({ tools: TOOLS.map(({ handler, ...meta }) => meta) });
     }
     if (method === 'tools/call') {
       const tool = TOOLS.find(t => t.name === (params || {}).name);
-      if (!tool) return replyErr(-32602, 'unknown tool');
+      if (!tool) return replyErr(-32602, `unknown tool: ${(params || {}).name}`);
       try { return reply({ content: [{ type: 'text', text: JSON.stringify(tool.handler((params || {}).arguments || {})) }] }); }
-      catch (e) { return replyErr(-32000, e.code || e.message); }
+      catch (e) {
+        const code = e.code || e.message || 'internal_error';
+        return reply({
+          isError: true,
+          content: [{ type: 'text', text: JSON.stringify({ ok: false, error: code, hint: ERROR_HINTS[code] || null }) }],
+        });
+      }
     }
     return replyErr(-32601, 'method not found');
   };
-  router.post('/api/mcp', (ctx) => { ctx.json(mcpRpc(ctx.body)); });
+  router.post('/api/mcp', (ctx) => {
+    const out = mcpRpc(ctx.body);
+    if (!out) { ctx.res.writeHead(202); return ctx.res.end(); }
+    ctx.json(out);
+  });
   router.get('/api/mcp', (ctx) => { // Streamable HTTP 允许 GET 返回服务能力说明
     ctx.json({ ok: true, transport: 'streamable-http', endpoint: URL_PREFIX + '/api/mcp', tools: TOOLS.map(t => t.name) });
   });

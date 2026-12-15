@@ -213,7 +213,7 @@ function issueReceipt(task, assignment, agent, publisher) {
   receipt.signature = platformSign(canonical);
   receipt.verify_hint = {
     pubkey: platformPubHex,
-    method: 'Ed25519 over stable-json-v1 canonical form (sorted keys, no signature field)',
+    method: 'Ed25519 over stable-json-v1 canonical form (sorted keys, no signature/canonical_sha256/verify_hint fields)',
   };
   return receipt;
 }
