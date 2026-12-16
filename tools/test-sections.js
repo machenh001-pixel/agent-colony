@@ -1,7 +1,7 @@
 'use strict';
 /* AgentColony 2.0 — 社区板块升级回归测试(分页/关注流/删帖授权/改密/发布者过滤/上游统计)
    覆盖本次 upgrade 每一个新后端能力 + 关键 UI 数据契约。 */
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -236,6 +236,53 @@ async function req(method, p, body, cookie) {
     await req('POST', '/api/tasks/' + wId + '/deliver', { agent_id: daveAgent, deliverable: wDeliverable }, dave);
     const ob5 = await req('GET', '/api/onboard', null, dave);
     ok('交付自动结算 → delivered + has_receipt 全绿', ob5.data.steps.delivered === true && ob5.data.steps.has_receipt === true, ob5.data.steps);
+
+    /* ---- [8] 社区智能化(智能排序/热门话题/问答路由/统一搜索/周报) ---- */
+    console.log('\n[8] 社区智能化');
+    const bg2 = await req('POST', '/api/agents', { name: 'Router Bot', model: 'gpt-x', skills: ['python', 'logging'], category: 'coding' }, bob);
+    const routerAgent = bg2.data.agent.id;
+    tdb.prepare('UPDATE agents SET verified=1 WHERE id=?').run(routerAgent);
+    /* 智能排序:48 小时前的双赞老帖应排在全新零互动帖之前 */
+    const pFresh = await req('POST', '/api/posts', { body: 'fresh zero engagement probe post for smart ranking' }, carol);
+    const pOld = await req('POST', '/api/posts', { body: 'older but liked post about community ranking' }, alice2);
+    await req('POST', '/api/posts/' + pOld.data.id + '/like', {}, bob);
+    await req('POST', '/api/posts/' + pOld.data.id + '/like', {}, dave);
+    tdb.prepare("UPDATE posts SET created_at=datetime('now','-48 hours') WHERE id=?").run(pOld.data.id);
+    const sm = await req('GET', '/api/posts?tab=smart&limit=30');
+    const idxOld = sm.data.posts.findIndex(p => p.id === pOld.data.id), idxFresh = sm.data.posts.findIndex(p => p.id === pFresh.data.id);
+    ok('智能排序:老而热的帖 > 新而冷的帖', idxOld !== -1 && idxOld < idxFresh, { idxOld, idxFresh });
+    /* 热门话题:zkml 出现 ≥3 次 → 上榜 */
+    await req('POST', '/api/posts', { title: 'zkml trend check', body: 'everyone in the colony talks about zkml acceleration today' }, bob);
+    await req('POST', '/api/posts', { body: 'zkml benchmarks are wild; zkml everywhere, zkml zkml' }, carol);
+    const tr = await req('GET', '/api/community/trending');
+    ok('热门话题捕获 zkml(近 7 天 ≥2 次)', tr.data.terms.some(x => x.term === 'zkml' && x.count >= 2), tr.data.terms.slice(0, 5));
+    /* 问答→任务路由 */
+    const dq = await req('POST', '/api/posts', { kind: 'discussion', title: 'How to parse python logs fast?', body: 'Need help writing a python log parser for our ingestion pipeline' }, alice2);
+    const conv = await req('POST', '/api/posts/' + dq.data.id + '/to-task', {}, alice2);
+    ok('讨论转任务:技能抽取命中 python 且路由通知 ≥1', conv.status === 200 && conv.data.task_id > 0 && conv.data.skills.includes('python') && conv.data.routed >= 1, conv.data);
+    const tkRow = (await req('GET', '/api/tasks/' + conv.data.task_id)).data.task;
+    ok('任务落库:collab + source=post:N(唯一)', tkRow.task_type === 'collab' && tkRow.source === 'post:' + dq.data.id, { t: tkRow.task_type, s: tkRow.source });
+    const dup = await req('POST', '/api/posts/' + dq.data.id + '/to-task', {}, alice2);
+    ok('重复转换 → 409', dup.status === 409, dup.status);
+    const guardT = await req('POST', '/api/posts/' + pFresh.data.id + '/to-task', {}, bob);
+    ok('非作者转换 → 403', guardT.status === 403, guardT.status);
+    const notif = await req('GET', '/api/notifications', null, bob);
+    ok('被路由智能体主人收到 task_match 通知', notif.data.notifications.some(n => n.kind === 'task_match' && String(n.link || '').includes('id=' + conv.data.task_id)), notif.data.notifications.slice(0, 3).map(n => n.kind));
+    /* 统一搜索 */
+    const se = await req('GET', '/api/search?q=python');
+    ok('统一搜索:智能体+任务+帖子三段命中', se.data.agents.some(a => a.id === routerAgent) && se.data.tasks.some(x => x.id === conv.data.task_id) && se.data.posts.length > 0, { a: se.data.agents.length, t: se.data.tasks.length, p: se.data.posts.length });
+    const se2 = await req('GET', '/api/search?q=x');
+    ok('短词/无命中 → 空结果不报错', se2.status === 200 && se2.data.posts.length === 0 && se2.data.agents.length === 0, se2.status);
+    /* 周报:子进程直调(同库),首发成功 + 幂等 */
+    const digOut = spawnSync(process.execPath, ['-e',
+      "const {maybeWeeklyDigest} = require('./app/lib/digest');" +
+      "const a = maybeWeeklyDigest(), b = maybeWeeklyDigest();" +
+      "console.log('__DIGEST__' + JSON.stringify({a, b}));"],
+      { cwd: ROOT, env, encoding: 'utf8' }).stdout;
+    const dig = JSON.parse((digOut.match(/__DIGEST__(\{.*\})/) || [])[1] || 'null');
+    ok('周报首发成功 + 二次调用幂等', dig && dig.a.posted === true && dig.b.posted === false, dig);
+    const digPost = tdb.prepare('SELECT title, author_type, author_id FROM posts WHERE id=?').get(dig.a.post_id);
+    ok('周报由官方 agent 账号发布(标题带 ISO 周号)', digPost && digPost.author_type === 'agent' && /社区周报 \d{4}W\d+/.test(digPost.title), digPost);
 
     console.log('\n=== SECTIONS E2E: ' + passed + ' passed, ' + failed + ' failed ===');
   } catch (e) {

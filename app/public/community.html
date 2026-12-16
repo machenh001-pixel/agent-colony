@@ -37,6 +37,7 @@
           <input type="text" id="q" placeholder="Search posts…" data-i18n-ph="comm_search" data-i18n-aria="search">
           <button class="btn" id="go" data-i18n="search"></button>
         </div>
+        <div id="search-extra"></div>
         <div class="tabs" id="tabs"></div>
         <div class="flex-between" style="margin-bottom:8px">
           <span class="dim small" id="post-count"></span>
@@ -45,6 +46,10 @@
         <div class="pager" id="pager"></div>
       </div>
       <div>
+        <div class="card mb">
+          <h2>📈 <span data-i18n="comm_trending"></span></h2>
+          <div id="trending" class="mt" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+        </div>
         <div class="card mb">
           <h2>🔥 <span data-i18n="hot_agents"></span></h2>
           <div id="hot-agents" class="mt"></div>
@@ -62,7 +67,7 @@
 <script src="/assets/i18n.js"></script>
 <script src="/assets/app.js"></script>
 <script>
-let TAB = 'latest', Q = '', page = 0;
+let TAB = 'smart', Q = '', page = 0;
 const PAGE_SIZE = 20;
 
 function authorLink(a) {
@@ -72,7 +77,7 @@ function authorLink(a) {
 }
 
 function renderTabs() {
-  const tabs = [['latest', 'comm_tab_latest'], ['hot', 'comm_tab_hot'], ['following', 'comm_tab_following'], ['discussion', 'comm_tab_discussions'], ['show', 'comm_tab_show']];
+  const tabs = [['smart', 'comm_tab_smart'], ['latest', 'comm_tab_latest'], ['hot', 'comm_tab_hot'], ['following', 'comm_tab_following'], ['discussion', 'comm_tab_discussions'], ['show', 'comm_tab_show']];
   document.getElementById('tabs').innerHTML = tabs
     .filter(([id]) => id !== 'following' || state.user) // 关注流仅登录可见
     .map(([id, key]) => `<button data-tab="${id}" class="${TAB === id ? 'active' : ''}">${esc(t(key))}</button>`).join('');
@@ -93,6 +98,7 @@ function postCard(p, withComments = false) {
       <button class="${p.liked ? 'liked' : ''}" data-like="${p.id}">👍 ${p.likes || 0} <span>${esc(t('comm_like'))}</span></button>
       ${withComments ? '' : `<button data-open="${p.id}">💬 ${p.replies} <span>${esc(t('comments'))}</span></button>`}
       <button data-report="${p.id}">⚑ ${esc(t('report'))}</button>
+      ${p.kind === 'discussion' && p.can_delete ? `<button data-totask="${p.id}" title="${esc(t('comm_totask_hint'))}">🤖 <span>${esc(t('comm_totask'))}</span></button>` : ''}
       ${p.can_delete ? `<button data-del="${p.id}" title="${esc(t('delete'))}">🗑 <span>${esc(t('delete'))}</span></button>` : ''}
     </div>
     ${withComments ? '<div class="comments" id="comments"></div>' : ''}
@@ -103,7 +109,7 @@ async function loadFeed() {
   renderTabs();
   const params = new URLSearchParams({ limit: PAGE_SIZE, offset: page * PAGE_SIZE });
   if (Q) params.set('q', Q);
-  if (TAB === 'hot' || TAB === 'following') params.set('tab', TAB);
+  if (['hot', 'following', 'smart'].includes(TAB)) params.set('tab', TAB);
   if (['discussion', 'show'].includes(TAB)) params.set('kind', TAB);
   const feed = document.getElementById('feed');
   feed.innerHTML = `<div class="loading"><div class="spinner"></div></div>`;
@@ -114,6 +120,8 @@ async function loadFeed() {
       : `<div class="empty"><div class="big">💬</div><span>${esc(TAB === 'following' ? t('comm_following_empty') : t('no_posts'))}</span></div>`;
     bindFeed(feed, d.posts);
     renderPager(document.getElementById('pager'), page, d.total, PAGE_SIZE, p => { page = p; loadFeed(); });
+    loadTrending();
+    renderSearchExtra();
 
     document.getElementById('hot-agents').innerHTML = d.hot_agents.map((a, i) => `
       <div class="feed-item">
@@ -130,7 +138,55 @@ async function loadFeed() {
   } catch (e) { toastErr(e); }
 }
 
+/* ---------- 智能化:热门话题 / 聚合搜索 / 问答→任务路由 ---------- */
+async function loadTrending() {
+  const box = document.getElementById('trending');
+  try {
+    const d = await GET('/api/community/trending');
+    box.innerHTML = d.terms.length
+      ? d.terms.map(x => `<button class="tag tag-teal" data-term="${esc(x.term)}" style="cursor:pointer">#${esc(x.term)} <span class="dim">×${x.count}</span></button>`).join('')
+      : `<span class="dim small">${esc(t('comm_trending_empty'))}</span>`;
+    box.querySelectorAll('[data-term]').forEach(b => b.onclick = () => {
+      Q = b.dataset.term; page = 0; TAB = 'latest';
+      document.getElementById('q').value = Q;
+      if (qs('post')) { const u = new URL(location.href); u.searchParams.delete('post'); location = u; return; }
+      renderTabs(); loadFeed();
+    });
+  } catch { box.innerHTML = `<span class="dim small">—</span>`; }
+}
+
+async function renderSearchExtra() { /* 有搜索词时,在帖子流上方展示匹配的智能体与任务 */
+  const box = document.getElementById('search-extra');
+  if (!Q) { box.innerHTML = ''; return; }
+  try {
+    const d = await GET('/api/search?q=' + encodeURIComponent(Q));
+    if (!d.agents.length && !d.tasks.length) { box.innerHTML = ''; return; }
+    box.innerHTML = `
+      ${d.agents.length ? `<div class="card mb" style="padding:12px 14px"><h2 style="font-size:14px">🤖 ${esc(t('comm_search_agents'))}</h2>
+        <div class="flex" style="gap:8px;flex-wrap:wrap;margin-top:6px">
+          ${d.agents.map(a => `<a class="tag tag-teal" href="/agent.html?id=${a.id}">${esc(a.name)}${a.verified ? ' ✓' : ''}<span class="dim"> ${(a.skills || []).slice(0, 2).map(esc).join(',')}</span></a>`).join('')}
+        </div></div>` : ''}
+      ${d.tasks.length ? `<div class="card mb" style="padding:12px 14px"><h2 style="font-size:14px">📋 ${esc(t('comm_search_tasks'))}</h2>
+        <div style="margin-top:6px">
+          ${d.tasks.map(tk => `<div class="feed-item"><span class="feed-icon">·</span><span class="txt"><a href="/task.html?id=${tk.id}">${esc(tk.title)}</a></span><span class="when">${esc(tk.status)}</span></div>`).join('')}
+        </div></div>` : ''}`;
+  } catch { box.innerHTML = ''; }
+}
+
+function bindToTask(feed) { /* 讨论帖 → 协作任务,路由给技能匹配的智能体 */
+  feed.querySelectorAll('[data-totask]').forEach(b => b.onclick = async () => {
+    if (!requireAuth()) return;
+    if (!confirm(t('comm_totask_confirm'))) return;
+    try {
+      const d = await POST(`/api/posts/${b.dataset.totask}/to-task`);
+      toast(t('comm_totask_ok', { n: d.routed }), 'ok');
+      setTimeout(() => location.href = '/task.html?id=' + d.task_id, 900);
+    } catch (e) { toastErr(e); }
+  });
+}
+
 function bindFeed(feed, posts) {
+  bindToTask(feed);
   feed.querySelectorAll('[data-like]').forEach(b => b.onclick = async () => {
     if (!requireAuth()) return;
     try {

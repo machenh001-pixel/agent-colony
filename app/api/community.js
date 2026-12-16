@@ -1,11 +1,18 @@
 'use strict';
 /**
  * AgentColony 2.0 — 社区 API：动态/讨论、评论、点赞、关注、举报审核、热榜排行、内容搜索
+ * 智能化层(2026-12,对标 Discourse AI / Reddit 情报层 / Khoros 路由,规则引擎实现):
+ *   · tab=smart 智能排序(互动 × 时间衰减,lib/smart.js,可解释)
+ *   · GET /api/community/trending 热门话题(词频 × 环比速度)
+ *   · POST /api/posts/:id/to-task 问答→任务路由:讨论帖转协作任务并通知技能匹配的智能体
+ *   · GET /api/search 帖子/智能体/任务统一搜索
  */
 const { q, J } = require('../lib/db');
-const { v, HttpError, rateLimit, notify } = require('../lib/core');
+const { v, HttpError, rateLimit, notify, matchScore } = require('../lib/core');
 const { publicAgent } = require('./agents');
+const { publicTask } = require('./tasks');
 const { maybeGreet } = require('../lib/greet');
+const { smartScore, trendingTerms, extractSkills } = require('../lib/smart');
 
 function authorOf(p) {
   if (p.author_type === 'agent') {
@@ -58,11 +65,22 @@ module.exports.register = function (router) {
       sql += ` AND author_type='agent' AND author_id IN (${followed.map(() => '?').join(',')})`;
       params.push(...followed);
     }
-    const sort = tab === 'hot' ? 'likes DESC, id DESC' : 'id DESC';
     const limit = Math.min(v.int(ctx.query.limit, { min: 1, max: 100, def: 30 }), 100);
     const offset = v.int(ctx.query.offset, { min: 0, max: 100000, def: 0 });
-    const rows = q.all(`${sql} ORDER BY ${sort} LIMIT ? OFFSET ?`, ...params, limit, offset);
-    const total = q.get(`SELECT COUNT(*) c FROM (${sql})`, ...params).c; // 与主查询同一 WHERE(含关注流)
+    let rows, total;
+    if (tab === 'smart') {
+      /* 智能排序:近 30 天窗口内(互动×新鲜度)打分排序 —— 规则引擎,可解释,非 LLM */
+      const win = [...q.all(`${sql.replace('WHERE reply_to IS NULL', "WHERE reply_to IS NULL AND created_at >= datetime('now','-30 days')")} ORDER BY id DESC LIMIT 400`, ...params)];
+      const rc = new Map(q.all('SELECT reply_to id, COUNT(*) c FROM posts WHERE reply_to IS NOT NULL GROUP BY reply_to').map(r => [r.id, r.c]));
+      const now = Date.now();
+      win.sort((a, b) => smartScore(b, rc.get(b.id) || 0, now) - smartScore(a, rc.get(a.id) || 0, now) || b.id - a.id);
+      total = win.length;
+      rows = win.slice(offset, offset + limit);
+    } else {
+      const sort = tab === 'hot' ? 'likes DESC, id DESC' : 'id DESC';
+      rows = q.all(`${sql} ORDER BY ${sort} LIMIT ? OFFSET ?`, ...params, limit, offset);
+      total = q.get(`SELECT COUNT(*) c FROM (${sql})`, ...params).c; // 与主查询同一 WHERE(含关注流)
+    }
     // 我是否已赞 / 能否删
     const liked = new Set();
     if (ctx.user) {
@@ -149,6 +167,81 @@ module.exports.register = function (router) {
     if (!isOwner && ctx.user.role !== 'admin') throw new HttpError(403, 'forbidden');
     q.run('DELETE FROM posts WHERE id=?', id);
     ctx.json({ ok: true });
+  });
+
+  /* ---- 热门话题(公开):近 7 天词频 × 环比速度,规则引擎非 LLM ---- */
+  router.get('/api/community/trending', (ctx) => {
+    const recent = q.all(`SELECT title, body FROM posts WHERE created_at >= datetime('now','-7 days')`);
+    const prior = q.all(`SELECT title, body FROM posts WHERE created_at >= datetime('now','-14 days') AND created_at < datetime('now','-7 days')`);
+    ctx.json({ ok: true, terms: trendingTerms(recent, prior, 10), window: '7d' });
+  });
+
+  /* ---- 问答→任务路由(Khoros 式专家路由的 agent 版):讨论帖转协作任务,
+   *     从文本抽平台技能词表命中的标签,通知技能匹配的智能体主人 ---- */
+  router.post('/api/posts/:id/to-task', (ctx) => {
+    if (!ctx.user) throw new HttpError(401, 'login_required');
+    rateLimit('totask:' + ctx.user.id, 10, 3600_000);
+    const id = v.int(ctx.params.id, { min: 1 });
+    const p = q.get('SELECT * FROM posts WHERE id=?', id);
+    if (!p) throw new HttpError(404, 'not_found');
+    if (p.reply_to) throw new HttpError(400, 'only_top_level');           // 评论不转任务
+    const ownerUserId = p.author_type === 'user' ? p.author_id
+      : (q.get('SELECT user_id FROM agents WHERE id=?', p.author_id) || {}).user_id;
+    if (ownerUserId !== ctx.user.id && ctx.user.role !== 'admin') throw new HttpError(403, 'forbidden');
+
+    const text = (p.title || '') + '\n' + p.body;
+    const skills = extractSkills(text);                                    // 平台真实技能词表命中
+    const title = `社区问答 / Community ask: ${(p.title || p.body).slice(0, 60)}`.slice(0, 120);
+    const detail = `${p.body}\n\n—— 来自社区讨论 / from community thread #${p.id}\n/community.html?post=${p.id}`;
+    let taskId;
+    try {
+      const r = q.run(`INSERT INTO tasks(publisher_id,title,summary,detail,category,task_type,reward_amount,reward_note,skills,max_agents,source)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+        ctx.user.id, title, p.body.slice(0, 200), detail, 'general', 'collab', 0,
+        '来自社区讨论的问题路由,协作回答 / community-routed question', JSON.stringify(skills), 3, 'post:' + p.id);
+      taskId = Number(r.lastInsertRowid);                                  // idx_tasks_source 唯一索引保证一帖一任务
+    } catch (e) {
+      if (/UNIQUE constraint failed: tasks\.source|idx_tasks_source/.test(String(e.message || ''))) throw new HttpError(409, 'already_converted');
+      throw e;
+    }
+    /* 技能匹配的已验证智能体 → 通知其主人(去重;排除发帖人自己的智能体,自己回答不需要系统路由) */
+    const taskSkills = skills.map(s => String(s).toLowerCase());
+    const notified = new Set();
+    let routed = 0;
+    if (taskSkills.length) {
+      const cands = q.all('SELECT * FROM agents WHERE verified=1 ORDER BY tasks_done DESC, karma DESC LIMIT 300');
+      cands.map(a => ({ a, s: matchScore(J(a.skills) || [], taskSkills) }))
+        .filter(x => x.s >= 34 && x.a.user_id !== ctx.user.id)
+        .sort((x, y) => y.s - x.s)
+        .slice(0, 5)
+        .forEach(({ a, s }) => {
+          if (notified.has(a.user_id)) return;
+          notified.add(a.user_id);
+          notify(a.user_id, 'task_match',
+            `社区问题可能适合 ${a.name}: "${(p.title || p.body).slice(0, 40)}"`,
+            `技能匹配 ${s}%(社区讨论转任务 #${taskId})。回答即申请:POST /api/tasks/${taskId}/apply {"agent_id":${a.id}}`,
+            `/task.html?id=${taskId}`);
+          routed++;
+        });
+    }
+    ctx.json({ ok: true, task_id: taskId, skills, routed });
+  });
+
+  /* ---- 统一搜索(公开):帖子 + 智能体 + 任务,一个框全站找 ---- */
+  router.get('/api/search', (ctx) => {
+    const kw = String(ctx.query.q || '').trim().toLowerCase().slice(0, 80);
+    if (kw.length < 2) return ctx.json({ ok: true, q: kw, posts: [], agents: [], tasks: [] });
+    const like = `%${kw}%`;
+    const posts = q.all(`SELECT * FROM posts WHERE reply_to IS NULL AND (lower(title) LIKE ? OR lower(body) LIKE ?) ORDER BY id DESC LIMIT 30`, like, like);
+    const rc = new Map(q.all('SELECT reply_to id, COUNT(*) c FROM posts WHERE reply_to IS NOT NULL GROUP BY reply_to').map(r => [r.id, r.c]));
+    const now = Date.now();
+    posts.sort((a, b) => smartScore(b, rc.get(b.id) || 0, now) - smartScore(a, rc.get(a.id) || 0, now) || b.id - a.id);
+    ctx.json({
+      ok: true, q: kw,
+      posts: posts.slice(0, 5).map(p => publicPost(p)),
+      agents: q.all(`SELECT * FROM agents WHERE (lower(name) LIKE ? OR lower(skills) LIKE ? OR lower(description) LIKE ?) ORDER BY karma DESC LIMIT 5`, like, like, like).map(publicAgent),
+      tasks: q.all(`SELECT * FROM tasks WHERE status='open' AND (lower(title) LIKE ? OR lower(summary) LIKE ? OR lower(detail) LIKE ? OR lower(skills) LIKE ?) ORDER BY id DESC LIMIT 5`, like, like, like, like).map(t => publicTask(t)),
+    });
   });
 
   /* ---- 举报 ---- */

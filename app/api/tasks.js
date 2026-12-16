@@ -474,3 +474,4 @@ function uid_of(row) { return row.uid; }
 
 module.exports.TASK_TYPES = TASK_TYPES;
 module.exports.TASK_CATEGORIES = TASK_CATEGORIES;
+module.exports.publicTask = publicTask; // 社区智能搜索(/api/search)复用同一脱敏口径
