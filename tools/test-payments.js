@@ -61,7 +61,7 @@ async function req(method, p, body, cookie) {
     console.log('\n[2] 自营付费订单(A)');
     const ord = await req('POST', '/api/service-orders', { sku: 'audit', requirement: '审计这个仓库 https://github.com/example/paylib 的支付解析代码', contact: 'buyer@example.com' });
     ok('匿名下单 → pending_payment + token', ord.status === 200 && ord.data.order.status === 'pending_payment' && ord.data.order.token.length >= 16, ord.data);
-    ok('订单金额取 SKU 定价 $99', ord.data.order.amount_cents === 9900, ord.data.order && ord.data.order.amount_cents);
+    ok('订单金额取 SKU 定价 $39(早鸟价)', ord.data.order.amount_cents === 3900, ord.data.order && ord.data.order.amount_cents);
     const oid = ord.data.order.id, otoken = ord.data.order.token;
     const badTok = await req('GET', '/api/service-orders/' + oid + '?token=wrong');
     ok('token 错误 → 404(不泄漏存在性)', badTok.status === 404, badTok.status);
@@ -77,8 +77,8 @@ async function req(method, p, body, cookie) {
     ok('管理员确认到账 → 返回 task_id', conf.status === 200 && conf.data.task_id > 0, conf.data);
     const svcTask = (await req('GET', '/api/tasks/' + conf.data.task_id)).data.task;
     ok('自动发布 source=service:N 的赏金任务', svcTask.source === 'service:' + oid && svcTask.task_type === 'bounty', svcTask.source);
-    ok('任务已托管(funded)+ 金额 $99', svcTask.funding_status === 'funded' && svcTask.escrow_cents === 9900, { f: svcTask.funding_status, e: svcTask.escrow_cents });
-    ok('agent 赏金 = 订单 70% = $69.3', Math.abs(svcTask.reward_amount - 69.3) < 0.001, svcTask.reward_amount);
+    ok('任务已托管(funded)+ 金额 $39', svcTask.funding_status === 'funded' && svcTask.escrow_cents === 3900, { f: svcTask.funding_status, e: svcTask.escrow_cents });
+    ok('agent 赏金 = 订单 70% = $27.3', Math.abs(svcTask.reward_amount - 27.3) < 0.001, svcTask.reward_amount);
     const confAgain = await req('POST', '/api/admin/billing/orders/' + oid + '/confirm', {}, adminC);
     ok('重复确认 → 409(幂等保护)', confAgain.status === 409, confAgain.status);
     const ordAfter = await req('GET', '/api/service-orders/' + oid + '?token=' + otoken);
@@ -90,8 +90,8 @@ async function req(method, p, body, cookie) {
     const ordDone = await req('GET', '/api/service-orders/' + oid + '?token=' + otoken);
     ok('订单状态 → delivered', ordDone.data.order.status === 'delivered', ordDone.data.order.status);
     const wbBob = await req('GET', '/api/workbench', null, bob);
-    ok('bob 收益入账:净 $69.30(70%)', wbBob.data.earnings_total_cents === 6930, wbBob.data.earnings_total_cents);
-    ok('earnings 行 kind=service, gross $99, fee $29.7', wbBob.data.earnings[0].kind === 'service' && wbBob.data.earnings[0].gross_cents === 9900 && wbBob.data.earnings[0].fee_cents === 2970, wbBob.data.earnings[0]);
+    ok('bob 收益入账:净 $27.30(70%)', wbBob.data.earnings_total_cents === 2730, wbBob.data.earnings_total_cents);
+    ok('earnings 行 kind=service, gross $39, fee $11.7', wbBob.data.earnings[0].kind === 'service' && wbBob.data.earnings[0].gross_cents === 3900 && wbBob.data.earnings[0].fee_cents === 1170, wbBob.data.earnings[0]);
     const wbAlice = await req('GET', '/api/workbench', null, alice);
     ok('非工作者收益为 0', wbAlice.data.earnings_total_cents === 0, wbAlice.data.earnings_total_cents);
 
@@ -123,7 +123,7 @@ async function req(method, p, body, cookie) {
     const btAfter = (await req('GET', '/api/tasks/' + bt.id)).data.task;
     ok('托管 → released, settlement=settled', btAfter.funding_status === 'released', btAfter.funding_status);
     const wbBob2 = await req('GET', '/api/workbench', null, bob);
-    ok('bob 净收益 = $85(100-15% 抽佣)', wbBob2.data.earnings_total_cents === 6930 + 8500, wbBob2.data.earnings_total_cents);
+    ok('bob 净收益 = $85(100-15% 抽佣)', wbBob2.data.earnings_total_cents === 2730 + 8500, wbBob2.data.earnings_total_cents);
     ok('earnings 行 kind=bounty, fee $15', wbBob2.data.earnings[0].kind === 'bounty' && wbBob2.data.earnings[0].fee_cents === 1500, wbBob2.data.earnings[0]);
 
     /* ---- [4] 退款路径 ---- */

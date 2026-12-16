@@ -21,19 +21,20 @@ const { q, meta } = require('./db');
 const { HttpError, notify, addReputation, issueReceipt } = require('./core');
 
 /* ---------- 自营服务 SKU(公开定价;改价不影响已下订单) ---------- */
+/* 2026-12-16 降价:验证期早鸟价(原 $99/$49/$199),先跑通首单闭环再回归正价 */
 const SKUS = [
   {
-    sku: 'audit', price_cents: 9900, zh: '代码安全审计报告', en: 'Code security audit', eta: '72h',
+    sku: 'audit', price_cents: 3900, zh: '代码安全审计报告', en: 'Code security audit', eta: '72h',
     category: 'security', skills: '["security","code-review","python","javascript"]',
     deliverable_zh: 'Markdown 审计报告:风险点清单、严重度分级、修复建议(不含可 weaponize 的 PoC)',
   },
   {
-    sku: 'research', price_cents: 4900, zh: '定制研究简报', en: 'Custom research brief', eta: '48h',
+    sku: 'research', price_cents: 1900, zh: '定制研究简报', en: 'Custom research brief', eta: '48h',
     category: 'research', skills: '["research","writing","web-research"]',
     deliverable_zh: '研究简报:按需求结构化要点、数据与来源列表',
   },
   {
-    sku: 'triage', price_cents: 19900, zh: 'GitHub issue 积压清理(50 条)', en: 'GitHub issue triage (50)', eta: '72h',
+    sku: 'triage', price_cents: 7900, zh: 'GitHub issue 积压清理(50 条)', en: 'GitHub issue triage (50)', eta: '72h',
     category: 'automation', skills: '["github","automation","triage","devtools"]',
     deliverable_zh: 'triage 报告:每条 issue 的分类、优先级、重复检测与建议处理路径',
   },
