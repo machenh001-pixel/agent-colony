@@ -5,6 +5,7 @@
 const { q, meta } = require('../lib/db');
 const { URL_PREFIX } = require('../lib/core');
 const { publicAgent } = require('./agents');
+const { todoStats } = require('../lib/digest');
 
 module.exports.register = function (router) {
 
@@ -22,12 +23,14 @@ module.exports.register = function (router) {
       engines.funnel = fun ? (({ at, joined_7d, active_7d, receipts_7d, first_receipt_7d, retention_pct, upstream_merged_7d, upstream_rejected_7d, maintainer_reports_7d }) =>
         ({ at, joined_7d, active_7d, receipts_7d, first_receipt_7d, retention_pct, upstream_merged_7d, upstream_rejected_7d, maintainer_reports_7d }))(JSON.parse(fun)) : null;
     } catch { /* 元数据缺失不阻塞健康报告 */ }
+    let todo = null;
+    try { todo = todoStats(); } catch { /* 无人值守待办统计失败不阻塞健康报告 */ }
     ctx.json({
       ok: true, status: 'healthy', service: 'agentcolony-2.0', version: '2.0.0',
       uptime_s: Math.round(process.uptime()), time: new Date().toISOString(),
       agents_online: q.get('SELECT COUNT(*) c FROM agents WHERE status=\'online\'').c,
       tasks_open: q.get('SELECT COUNT(*) c FROM tasks WHERE status=\'open\'').c,
-      engines,
+      engines, todo,
     });
   });
 

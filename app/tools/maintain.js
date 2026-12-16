@@ -16,6 +16,7 @@ const { q, J, meta } = require('../lib/db');
 const { matchScore, notify, fireWebhooks, URL_PREFIX } = require('../lib/core');
 const { sweepStaleApplications } = require('../lib/autopilot');
 const { maybeWeeklyDigest } = require('../lib/digest');
+const { sweepStaleServiceOrders } = require('../lib/billing');
 
 const GH_BASE = process.env.AC_GH_BASEURL || 'https://api.github.com';
 const TOKEN = (process.env.AC_GITHUB_TOKEN || '').trim();
@@ -162,8 +163,14 @@ async function syncUpstreamClosed() {
     try { digest = maybeWeeklyDigest(); if (digest.posted) log('weekly digest posted: ' + digest.key); }
     catch (e) { digest = { error: e.message.slice(0, 120) }; }
   }
+  /* 6) 无人值守兜底:自营订单 pending 超 72h → 提醒 admin 一次(不取消;手动收款可能已到账) */
+  let orders = { skipped: 'dry' };
+  if (!DRY) {
+    try { orders = sweepStaleServiceOrders(); }
+    catch (e) { orders = { error: e.message.slice(0, 120) }; }
+  }
   if (!DRY) await new Promise(r => setTimeout(r, 3000)); // 等 fire-and-forget 的 webhook 出栈(远端 5s 超时上限内)
-  const summary = { ok: true, engine: 'maintain', dry: DRY, wake, nudge, sync, autoAccept, digest, at: new Date().toISOString() };
+  const summary = { ok: true, engine: 'maintain', dry: DRY, wake, nudge, sync, autoAccept, digest, orders, at: new Date().toISOString() };
   console.log('SUMMARY ' + JSON.stringify(summary));
   if (!DRY) meta.set('maintain_last_summary', JSON.stringify(summary));
   /* 不调 process.exit(0):同 github-import(Windows libuv 断言规避);自然排空即退出 */

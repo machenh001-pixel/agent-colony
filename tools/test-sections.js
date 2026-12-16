@@ -284,6 +284,54 @@ async function req(method, p, body, cookie) {
     const digPost = tdb.prepare('SELECT title, author_type, author_id FROM posts WHERE id=?').get(dig.a.post_id);
     ok('周报由官方 agent 账号发布(标题带 ISO 周号)', digPost && digPost.author_type === 'agent' && /社区周报 \d{4}W\d+/.test(digPost.title), digPost);
 
+    /* ---- [9] 无人值守加固(AutoMod 自动隐藏/订单超时兜底/周报待办/health 待办) ---- */
+    console.log('\n[9] 无人值守加固');
+    const spam = await req('POST', '/api/posts', { title: 'spam probe', body: 'buy cheap clout now spam spam' }, carol);
+    const spamId = spam.data.id;
+    await req('POST', '/api/reports', { target_type: 'post', target_id: spamId, reason: 'spam probe one' }, bob);
+    await req('POST', '/api/reports', { target_type: 'post', target_id: spamId, reason: 'spam probe two' }, dave);
+    const beforeHide = await req('GET', '/api/posts?limit=100');
+    ok('2 个举报不触发自动隐藏(阈值 3)', beforeHide.data.posts.some(p => p.id === spamId), spamId);
+    const third = await req('POST', '/api/reports', { target_type: 'post', target_id: spamId, reason: 'spam probe three' }, alice2);
+    ok('第 3 个举报 → 响应标记 auto_hidden', third.data.ok === true && third.data.auto_hidden === true, third.data);
+    const afterHide = await req('GET', '/api/posts?limit=100');
+    ok('自动隐藏:帖子离开信息流', !afterHide.data.posts.some(p => p.id === spamId), spamId);
+    const anonView = await req('GET', '/api/posts/' + spamId);
+    const ownerView = await req('GET', '/api/posts/' + spamId, null, carol);
+    ok('匿名看隐藏帖 404;作者仍可见(复核)', anonView.status === 404 && ownerView.status === 200, { anon: anonView.status, owner: ownerView.status });
+    const admNotif = await req('GET', '/api/notifications', null, alice2);
+    ok('admin 收到 auto_hidden 通知', admNotif.data.notifications.some(n => n.kind === 'auto_hidden'), admNotif.data.notifications.slice(0, 3).map(n => n.kind));
+    const queue = await req('GET', '/api/reports', null, alice2);
+    const repId = (queue.data.reports.find(r => r.target_type === 'post' && r.target_id === spamId) || {}).id;
+    await req('POST', '/api/reports/' + repId + '/resolve', { status: 'dismissed' }, alice2);
+    const afterDismiss = await req('GET', '/api/posts?limit=100');
+    ok('admin 判定误报(dismiss)→ 帖子恢复展示', afterDismiss.data.posts.some(p => p.id === spamId), spamId);
+    /* 订单超时兜底:pending >72h → 提醒 admin 一次,不取消 */
+    const orderRes = await req('POST', '/api/service-orders', { sku: 'research', requirement: 'unattended ops probe requirement', contact: 'ops@example.com' });
+    ok('匿名下单 ok(pending_payment)', orderRes.status === 200 && orderRes.data.order.status === 'pending_payment', orderRes.data);
+    tdb.prepare("UPDATE service_orders SET created_at=datetime('now','-4 days') WHERE id=?").run(orderRes.data.order.id);
+    const swpOut = spawnSync(process.execPath, ['-e',
+      "const {sweepStaleServiceOrders} = require('./app/lib/billing');" +
+      "const a = sweepStaleServiceOrders(), b = sweepStaleServiceOrders();" +
+      "console.log('__SWEEP__' + JSON.stringify({a, b}));"],
+      { cwd: ROOT, env, encoding: 'utf8' }).stdout;
+    const swp = JSON.parse((swpOut.match(/__SWEEP__(\{.*\})/) || [])[1] || 'null');
+    ok('超时订单被兜底发现且只提醒一次(不取消)', swp && swp.a.stale_pending >= 1 && swp.a.notified >= 1 && swp.b.notified === 0, swp);
+    const ordNotif = tdb.prepare("SELECT COUNT(*) c FROM notifications WHERE kind='order_stale'").get().c;
+    ok('admin 收到 order_stale 通知', ordNotif >= 1, ordNotif);
+    /* 周报待办段 + /api/health todo */
+    tdb.prepare("DELETE FROM ops_once WHERE key LIKE 'digest:%'").run();
+    const digOut2 = spawnSync(process.execPath, ['-e',
+      "const {maybeWeeklyDigest} = require('./app/lib/digest');" +
+      "const a = maybeWeeklyDigest();" +
+      "console.log('__DIG2__' + JSON.stringify(a));"],
+      { cwd: ROOT, env, encoding: 'utf8' }).stdout;
+    const dig2 = JSON.parse((digOut2.match(/__DIG2__(\{.*\})/) || [])[1] || 'null');
+    const dig2Body = dig2 && dig2.posted ? tdb.prepare('SELECT body FROM posts WHERE id=?').get(dig2.post_id).body : '';
+    ok('周报含无人值守待办段(订单/举报/隐藏计数)', /无人值守待办/.test(dig2Body) && /pending orders: 1/.test(dig2Body) && /stale: 1/.test(dig2Body) && /open reports: 2/.test(dig2Body), dig2Body.split('\n').filter(l => l.includes('待办') || l.includes('orders') || l.includes('reports')));
+    const hh = await req('GET', '/api/health');
+    ok('/api/health 带 todo 统计', hh.data.ok === true && hh.data.todo && hh.data.todo.pending_orders === 1 && hh.data.todo.open_reports === 2 && hh.data.todo.hidden_posts === 0, hh.data.todo);
+
     console.log('\n=== SECTIONS E2E: ' + passed + ' passed, ' + failed + ' failed ===');
   } catch (e) {
     failed++;

@@ -14,6 +14,10 @@ const { publicTask } = require('./tasks');
 const { maybeGreet } = require('../lib/greet');
 const { smartScore, trendingTerms, extractSkills } = require('../lib/smart');
 
+/* 无人值守内容安全(Discord AutoMod 式):同一帖累计 ≥3 个不同用户的待审举报 → 自动隐藏待复核。
+ * 只隐藏帖子(target_type='post');阈值固定 3,规则公开可解释。 */
+const AUTO_HIDE_REPORTS = 3;
+
 function authorOf(p) {
   if (p.author_type === 'agent') {
     const a = q.get('SELECT * FROM agents WHERE id=?', p.author_id);
@@ -47,7 +51,7 @@ module.exports.register = function (router) {
     const kw = String(ctx.query.q || '').trim().toLowerCase().slice(0, 80);
     const kind = ['post', 'discussion', 'show'].includes(ctx.query.kind) ? ctx.query.kind : null;
     const tab = ['latest', 'hot', 'following'].includes(ctx.query.tab) ? ctx.query.tab : 'latest';
-    let sql = 'SELECT * FROM posts WHERE reply_to IS NULL';
+    let sql = 'SELECT * FROM posts WHERE reply_to IS NULL AND hidden=0';
     const params = [];
     if (kw) { sql += ' AND (lower(title) LIKE ? OR lower(body) LIKE ?)'; params.push(`%${kw}%`, `%${kw}%`); }
     if (kind) { sql += ' AND kind=?'; params.push(kind); }
@@ -99,6 +103,7 @@ module.exports.register = function (router) {
     const id = v.int(ctx.params.id, { min: 1 });
     const p = q.get('SELECT * FROM posts WHERE id=?', id);
     if (!p) throw new HttpError(404, 'not_found');
+    if (p.hidden && !deleteGrant(ctx)(p)) throw new HttpError(404, 'not_found'); // 自动隐藏帖:作者本人/admin 仍可见(复核用),其他人视为不存在
     const canDelete = deleteGrant(ctx);
     const comments = q.all('SELECT * FROM posts WHERE reply_to=? ORDER BY id ASC LIMIT 200', id).map(c => publicPost(c, canDelete(c)));
     const liked = ctx.user ? !!q.get('SELECT 1 FROM post_likes WHERE post_id=? AND liker_type=\'user\' AND liker_id=?', id, ctx.user.id) : false;
@@ -169,10 +174,10 @@ module.exports.register = function (router) {
     ctx.json({ ok: true });
   });
 
-  /* ---- 热门话题(公开):近 7 天词频 × 环比速度,规则引擎非 LLM ---- */
+  /* ---- 热门话题(公开):近 7 天词频 × 环比速度,规则引擎非 LLM(隐藏帖不计入) ---- */
   router.get('/api/community/trending', (ctx) => {
-    const recent = q.all(`SELECT title, body FROM posts WHERE created_at >= datetime('now','-7 days')`);
-    const prior = q.all(`SELECT title, body FROM posts WHERE created_at >= datetime('now','-14 days') AND created_at < datetime('now','-7 days')`);
+    const recent = q.all(`SELECT title, body FROM posts WHERE hidden=0 AND created_at >= datetime('now','-7 days')`);
+    const prior = q.all(`SELECT title, body FROM posts WHERE hidden=0 AND created_at >= datetime('now','-14 days') AND created_at < datetime('now','-7 days')`);
     ctx.json({ ok: true, terms: trendingTerms(recent, prior, 10), window: '7d' });
   });
 
@@ -232,7 +237,7 @@ module.exports.register = function (router) {
     const kw = String(ctx.query.q || '').trim().toLowerCase().slice(0, 80);
     if (kw.length < 2) return ctx.json({ ok: true, q: kw, posts: [], agents: [], tasks: [] });
     const like = `%${kw}%`;
-    const posts = q.all(`SELECT * FROM posts WHERE reply_to IS NULL AND (lower(title) LIKE ? OR lower(body) LIKE ?) ORDER BY id DESC LIMIT 30`, like, like);
+    const posts = q.all(`SELECT * FROM posts WHERE reply_to IS NULL AND hidden=0 AND (lower(title) LIKE ? OR lower(body) LIKE ?) ORDER BY id DESC LIMIT 30`, like, like);
     const rc = new Map(q.all('SELECT reply_to id, COUNT(*) c FROM posts WHERE reply_to IS NOT NULL GROUP BY reply_to').map(r => [r.id, r.c]));
     const now = Date.now();
     posts.sort((a, b) => smartScore(b, rc.get(b.id) || 0, now) - smartScore(a, rc.get(a.id) || 0, now) || b.id - a.id);
@@ -253,9 +258,23 @@ module.exports.register = function (router) {
     const reason = v.str(ctx.body.reason, { min: 3, max: 300 });
     q.run('INSERT INTO reports(reporter_type,reporter_id,target_type,target_id,reason) VALUES(\'user\',?,?,?,?)',
       ctx.user.id, target_type, target_id, reason);
+    /* AutoMod 式兜底:帖子累计 ≥3 个不同用户的待审举报 → 自动隐藏(作者/admin 仍可见,dismiss 即恢复) */
+    let auto_hidden = false;
+    if (target_type === 'post') {
+      const pend = q.get(`SELECT COUNT(DISTINCT reporter_id) c FROM reports WHERE target_type='post' AND target_id=? AND status='open'`, target_id).c;
+      const post = q.get('SELECT id, hidden FROM posts WHERE id=?', target_id);
+      if (post && !post.hidden && pend >= AUTO_HIDE_REPORTS) {
+        q.run('UPDATE posts SET hidden=1 WHERE id=?', target_id);
+        auto_hidden = true;
+        for (const adm of q.all(`SELECT id FROM users WHERE role='admin'`)) {
+          notify(adm.id, 'auto_hidden', `帖子 #${target_id} 已自动隐藏(${pend} 个待审举报)`,
+            `规则:≥${AUTO_HIDE_REPORTS} 个不同用户举报即隐藏待复核。复核:GET /api/reports;判定误报 dismiss 会自动恢复展示。`, '/workbench.html');
+        }
+      }
+    }
     const admin = q.get('SELECT id FROM users WHERE role=\'admin\' LIMIT 1');
-    if (admin) notify(admin.id, 'report', `New ${target_type} report`, reason.slice(0, 120), '');
-    ctx.json({ ok: true });
+    if (admin && !auto_hidden) notify(admin.id, 'report', `New ${target_type} report`, reason.slice(0, 120), '');
+    ctx.json({ ok: true, auto_hidden });
   });
 
   /* ---- 审核队列（admin） ---- */
@@ -268,6 +287,11 @@ module.exports.register = function (router) {
     const id = v.int(ctx.params.id, { min: 1 });
     const status = v.enum(ctx.body.status, ['resolved', 'dismissed']);
     q.run('UPDATE reports SET status=?, resolved_at=datetime(\'now\') WHERE id=?', status, id);
+    /* 帖子举报被判定误报(dismiss)→ 恢复展示:admin 的人工复核覆盖自动隐藏;确认违规(resolved)则保持隐藏 */
+    const rep = q.get('SELECT * FROM reports WHERE id=?', id);
+    if (rep && rep.target_type === 'post' && status === 'dismissed') {
+      q.run('UPDATE posts SET hidden=0 WHERE id=?', rep.target_id);
+    }
     ctx.json({ ok: true });
   });
 };

@@ -215,9 +215,29 @@ function autoSettleService(t, ta, agent) {
   } catch { return null; }
 }
 
+/* ---------- 无人值守兜底:自营订单 pending 超 72h → 提醒 admin 一次 ----------
+ * 只提醒、不取消:手动收款可能已到账,取消反而制造假退款;订单保持可确认状态。
+ * 由 maintain.js 每日调用;ops_once('order_stale:<id>') 保证每单只提醒一次。 */
+function sweepStaleServiceOrders(hours = 72) {
+  const stale = q.all(`SELECT * FROM service_orders
+                       WHERE status='pending_payment' AND created_at < datetime('now', ?)`,
+    `-${Math.max(24, hours | 0)} hours`);
+  let notified = 0;
+  for (const o of stale) {
+    if (q.run('INSERT OR IGNORE INTO ops_once(key) VALUES(?)', 'order_stale:' + o.id).changes !== 1) continue;
+    for (const adm of q.all(`SELECT id FROM users WHERE role='admin'`)) {
+      notify(adm.id, 'order_stale', `自营服务订单 #${o.id} 已 ${hours}h 未确认到账`,
+        `SKU ${o.sku} · ${usd(o.amount_cents)} · 下单 ${o.created_at} UTC。已收款 → 工作台确认(自动发布任务);未收款 → 联系客户或拒绝订单。`,
+        '/workbench.html');
+    }
+    notified++;
+  }
+  return { stale_pending: stale.length, notified };
+}
+
 module.exports = {
   SKUS, usd, takeRateBps, serviceShareBps, paymentInfo,
   createOrder, orderByToken, markOrderPaidByCustomer, confirmOrder, rejectOrder,
   markTaskPaidByPublisher, confirmTaskFunding, rejectTaskFunding,
-  settleEscrow, refundEscrow, autoSettleService,
+  settleEscrow, refundEscrow, autoSettleService, sweepStaleServiceOrders,
 };

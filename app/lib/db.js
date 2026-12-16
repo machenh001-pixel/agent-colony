@@ -269,6 +269,7 @@ ensureColumn('tasks', 'escrow_cents', "INTEGER NOT NULL DEFAULT 0");         // 
 ensureColumn('tasks', 'payment_method', "TEXT NOT NULL DEFAULT ''");         // 发布者标记的收款方式
 ensureColumn('tasks', 'payment_ref', "TEXT NOT NULL DEFAULT ''");            // 发布者/客户提供的付款流水号
 ensureColumn('tasks', 'paid_at', 'TEXT');                                    // 管理员确认到账时间
+ensureColumn('posts', 'hidden', "INTEGER NOT NULL DEFAULT 0");               // 无人值守内容安全:≥3 不同用户待审举报自动隐藏,作者/admin 可见(复核),dismiss 恢复
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_source ON tasks(source)'); // 导入去重(SQLite 中 NULL 互不冲突)
 
 /* 平台签名密钥（Ed25519）：签发任务收据，公钥公开可验 */
