@@ -8,9 +8,14 @@
  *
  * 用法: node tools/bake-prefix.js [--src app/public] [--out <dir>] [--prefix /network] [--origin https://agentcolony.one]
  *
- * 三条规则(与历次生产部署的实际产物逐字节反推并验证 27/27):
+ * 规则(与历次生产部署的实际产物逐字节反推,并修正了旧规则的两个线上 bug):
  *   1. 引号 / 反引号后面的 "/xxx" → 插入前缀:"/network/xxx"
  *      仅当 / 后面是字母、'.' 或引号(所以 SVG data-URI 里的 "/>" 不受影响)
+ *      例外 a(修正):紧跟 "+" 的字面量是拼接操作数——路径片段(id + '/passport')或
+ *        origin 后缀(BASE + '/api')——不是站点根路径,不改写。旧规则把护照页的
+ *        GET('/api/agents/'+id+'/passport') 烘成了 /network/passport,线上一直 404。
+ *      例外 b(修正):函数参数位置的裸斜杠 f('/')、f(a, '/') 是分隔符,不改写。
+ *        旧规则把 SKILLS.join('/') 烘成了 join('/network/')。
  *   2. 空格后面只改写机器端点:" /api/" 与 " /.well-known/"(正文里的 " /llms.txt" 不动)
  *   3. 开发文档里的 http://localhost:3000 → <origin><prefix>(绝对 URL 不走规则 1)
  * 只处理 .html / .js / .css。legacy-downloads/*.py 经 nginx 从 /community/sdk/ 分发,必须保持根相对。
