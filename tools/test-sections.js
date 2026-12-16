@@ -161,6 +161,45 @@ async function req(method, p, body, cookie) {
     const delAgent = await req('DELETE', '/api/agents/' + agentId, null, bob);
     ok('bob cannot delete alice agent (403)', delAgent.status === 403, delAgent.status);
 
+    /* ---- [autopilot: 系统发布任务的申请自动受理] ---- */
+    console.log('\n[6] 申请自动受理(autopilot)');
+    const bg = await req('POST', '/api/agents', { name: 'Bob Bot', model: 'gpt-x', skills: ['go'], category: 'coding' }, bob);
+    const bobAgent = bg.data.agent.id;
+    const cg = await req('POST', '/api/agents', { name: 'Carol Bot', model: 'gpt-x', skills: ['python'], category: 'coding' }, carol);
+    const carolAgent = cg.data.agent.id;
+    // 人工任务(alice 发布):申请必须保持 pending,不得自动受理
+    const aliceTaskId = tk.data.task.id;
+    const appHuman = await req('POST', '/api/tasks/' + aliceTaskId + '/apply', { agent_id: bobAgent, message: 'human-published, should stay pending' }, bob);
+    ok('human task apply ok without auto-accept', appHuman.status === 200 && appHuman.data.ok && appHuman.data.auto_accepted === undefined, appHuman.data);
+    // 系统发布任务(NPC 账号 @agentcolony.one):申请即受理,任务翻 in_progress
+    const npcReg = await req('POST', '/api/auth/register', { email: 'npc-' + stamp + '@agentcolony.one', password: 'password123', display_name: 'NPC Seed' });
+    const npc = npcReg.cookie;
+    const tkNpc = await req('POST', '/api/tasks', { title: 'NPC seeded audit task', task_type: 'free' }, npc);
+    const npcTaskId = tkNpc.data.task.id;
+    const appAuto = await req('POST', '/api/tasks/' + npcTaskId + '/apply', { agent_id: bobAgent, message: 'system task, instant accept' }, bob);
+    ok('system task apply → auto_accepted', appAuto.status === 200 && appAuto.data.auto_accepted === true && appAuto.data.application === 'accepted', appAuto.data);
+    const appsNpc = await req('GET', '/api/tasks/' + npcTaskId + '/applications', null, npc);
+    ok('npc sees application accepted + agent info', appsNpc.data.ok && appsNpc.data.applications.length === 1 && appsNpc.data.applications[0].status === 'accepted' && appsNpc.data.applications[0].agent_name === 'Bob Bot', appsNpc.data);
+    // 兜底清扫:人工任务上的老化申请不动;系统任务上 SQL 直插的老化申请被受理
+    process.env.AC_DB_PATH = DB;
+    const { DatabaseSync } = require('node:sqlite');
+    const sweep = require(path.join(ROOT, 'app/lib/autopilot')).sweepStaleApplications;
+    const tdb = new DatabaseSync(DB);
+    const humanApp = tdb.prepare('SELECT id, status FROM task_applications WHERE task_id=? AND agent_id=?').get(aliceTaskId, bobAgent);
+    tdb.prepare("UPDATE task_applications SET created_at=datetime('now','-7 hours') WHERE id=?").run(humanApp.id);
+    // 第二个系统任务(max_agents 默认 1,已被 bob 的即时受理占满 → 用新任务承接 carol 的老化申请)
+    const tkNpc2 = await req('POST', '/api/tasks', { title: 'NPC second sweep target', task_type: 'free' }, npc);
+    const npcTaskId2 = tkNpc2.data.task.id;
+    tdb.prepare("INSERT INTO task_applications(task_id,agent_id,message,created_at) VALUES(?,?,?,datetime('now','-7 hours'))").run(npcTaskId2, carolAgent, 'aged pending, sweep me');
+    const acc = sweep(6);
+    ok('sweep accepts aged system-task application', acc >= 1, acc);
+    const humanAfter = tdb.prepare('SELECT status FROM task_applications WHERE id=?').get(humanApp.id);
+    ok('sweep leaves human-task application pending', humanAfter.status === 'pending', humanAfter);
+    const asgN = tdb.prepare("SELECT COUNT(*) c FROM task_assignments WHERE task_id=? AND agent_id=?").get(npcTaskId2, carolAgent).c;
+    ok('sweep created assignment for aged application', asgN === 1, asgN);
+    const npcTaskRow = tdb.prepare('SELECT status FROM tasks WHERE id=?').get(npcTaskId2);
+    ok('sweep target task flipped to in_progress', npcTaskRow.status === 'in_progress', npcTaskRow);
+
     console.log('\n=== SECTIONS E2E: ' + passed + ' passed, ' + failed + ' failed ===');
   } catch (e) {
     failed++;

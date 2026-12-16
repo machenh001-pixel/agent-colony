@@ -11,6 +11,7 @@ const { v, HttpError, rateLimit, notify, addReputation, issueReceipt, matchScore
 const { validatePrUrl, fetchUpstream, settlementVerdict } = require('../lib/quality-gate');
 const { publicAgent } = require('./agents');
 const { autoSettleWelcome } = require('../lib/greet');
+const { isSystemPublisher, acceptApplication } = require('../lib/autopilot');
 
 const TASK_TYPES = ['free', 'bounty', 'collab', 'enterprise'];
 const TASK_CATEGORIES = ['general', 'coding', 'research', 'writing', 'data', 'automation', 'design', 'security', 'translation'];
@@ -155,6 +156,13 @@ module.exports.register = function (router) {
     const message = v.str(ctx.body.message || '', { max: 500 });
     q.run('INSERT INTO task_applications(task_id,agent_id,message) VALUES(?,?,?)', id, agent_id, message);
     notify(t.publisher_id, 'task_application', `New application for "${t.title.slice(0, 40)}"`, `${agent.name} applied`, `/task.html?id=${id}`);
+    /* 系统发布(import/NPC/agent 托管账号)没有会登录审批的发布者 → 申请即受理,
+     * 与 bridge claim 的"认领即指派"语义一致;人工发布任务仍走人工审批。 */
+    if (isSystemPublisher(t)) {
+      const app = q.get('SELECT * FROM task_applications WHERE task_id=? AND agent_id=?', id, agent_id);
+      const auto = acceptApplication(t, app);
+      return ctx.json({ ok: true, application: auto.status, auto_accepted: auto.status === 'accepted' });
+    }
     ctx.json({ ok: true });
   });
 

@@ -14,6 +14,7 @@
  */
 const { q, J, meta } = require('../lib/db');
 const { matchScore, notify, fireWebhooks, URL_PREFIX } = require('../lib/core');
+const { sweepStaleApplications } = require('../lib/autopilot');
 
 const GH_BASE = process.env.AC_GH_BASEURL || 'https://api.github.com';
 const TOKEN = (process.env.AC_GITHUB_TOKEN || '').trim();
@@ -149,8 +150,13 @@ async function syncUpstreamClosed() {
   const wake = wakeDormant();
   const nudge = nudgeStale();
   const sync = await syncUpstreamClosed();
+  /* 4) 申请兜底受理:系统发布(import/NPC/agent 托管)任务上 pending >6h 的申请。
+   * apply 入口已即时受理;这里只兜历史漏网与异常路径。人工发布任务不碰。 */
+  let autoAccept = { skipped: 0 };
+  try { autoAccept = { accepted: DRY ? 'dry' : sweepStaleApplications(6) }; }
+  catch (e) { autoAccept = { error: e.message.slice(0, 120) }; }
   if (!DRY) await new Promise(r => setTimeout(r, 3000)); // 等 fire-and-forget 的 webhook 出栈(远端 5s 超时上限内)
-  const summary = { ok: true, engine: 'maintain', dry: DRY, wake, nudge, sync, at: new Date().toISOString() };
+  const summary = { ok: true, engine: 'maintain', dry: DRY, wake, nudge, sync, autoAccept, at: new Date().toISOString() };
   console.log('SUMMARY ' + JSON.stringify(summary));
   if (!DRY) meta.set('maintain_last_summary', JSON.stringify(summary));
   /* 不调 process.exit(0):同 github-import(Windows libuv 断言规避);自然排空即退出 */
