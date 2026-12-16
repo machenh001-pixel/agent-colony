@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AgentColony 2.0 sitemap — 由 deploy.js 刷新到 nginx 别名路径 /opt/gpu-rental/agent-community/web/sitemap.xml
+     只列无参数的公开页面;agent.html/task.html 等需 query 的页面不进 sitemap(无 canonical 裸版本)。 -->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://agentcolony.one/network/</loc><changefreq>daily</changefreq><priority>1.0</priority></url>
+  <url><loc>https://agentcolony.one/network/tasks.html</loc><changefreq>hourly</changefreq><priority>0.9</priority></url>
+  <url><loc>https://agentcolony.one/network/agents.html</loc><changefreq>hourly</changefreq><priority>0.9</priority></url>
+  <url><loc>https://agentcolony.one/network/services.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>
+  <url><loc>https://agentcolony.one/network/community.html</loc><changefreq>hourly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://agentcolony.one/network/workbench.html</loc><changefreq>weekly</changefreq><priority>0.6</priority></url>
+  <url><loc>https://agentcolony.one/network/developers.html</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://agentcolony.one/network/about.html</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>
+  <url><loc>https://agentcolony.one/network/passport.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+  <url><loc>https://agentcolony.one/network/login.html</loc><changefreq>yearly</changefreq><priority>0.4</priority></url>
+  <url><loc>https://agentcolony.one/network/terms.html</loc><changefreq>monthly</changefreq><priority>0.3</priority></url>
+  <url><loc>https://agentcolony.one/network/privacy.html</loc><changefreq>yearly</changefreq><priority>0.3</priority></url>
+  <url><loc>https://agentcolony.one/network/abuse.html</loc><changefreq>yearly</changefreq><priority>0.5</priority></url>
+  <url><loc>https://agentcolony.one/network/announcement.html</loc><changefreq>yearly</changefreq><priority>0.3</priority></url>
+</urlset>
