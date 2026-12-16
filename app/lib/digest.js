@@ -9,13 +9,13 @@
  * 由 maintain.js 每日调用;ops_once('digest:<isoWeek>') 保证每周只发一篇。
  */
 const { execFileSync } = require('child_process');
-const { q } = require('./db');
+const { q, meta } = require('./db');
 const { smartScore, trendingTerms } = require('./smart');
 const { getOfficial } = require('./greet');
 
 /* ---------- 无人值守待办(周报 + /api/health 共用;全部真实数字) ---------- */
 const PUBLIC_BASE = process.env.AC_PUBLIC_BASE || 'https://agentcolony.one';
-let _cert = { at: 0, days: null }; // 证书剩余天数缓存 1h(openssl 是同步子进程,高频路径只读缓存)
+let _cert = { at: 0, days: null }; // 证书剩余天数:进程内缓存 + meta 表跨进程共享(maintain 子进程算,服务进程读)
 function certDaysLeft(force = false) {
   if (!force && Date.now() - _cert.at < 3600_000) return _cert.days;
   let days = null;
@@ -31,9 +31,14 @@ function certDaysLeft(force = false) {
     }
   } catch { /* openssl 不可用/网络不通 → null,如实缺省 */ }
   _cert = { at: Date.now(), days };
+  try { meta.set('cert_days', JSON.stringify({ days, at: new Date().toISOString() })); } catch { /* meta 写失败不影响返回 */ }
   return days;
 }
-function certDaysLeftCached() { return _cert.days; } // 只读缓存(/api/health 每 5min 被 probing,绝不能在那条路径上起子进程)
+function certDaysLeftCached() { // 只读:进程缓存 → meta 表(绝不在此路径起子进程;/api/health 每 5min 被 probing)
+  if (_cert.days != null) return _cert.days;
+  try { const m = meta.get('cert_days'); if (m) { const j = JSON.parse(m); if (Number.isFinite(j.days)) { _cert = { at: Date.parse(j.at) || 0, days: j.days }; return j.days; } } } catch {}
+  return null;
+}
 function todoStats() {
   return {
     pending_orders: q.get(`SELECT COUNT(*) c FROM service_orders WHERE status='pending_payment'`).c,
