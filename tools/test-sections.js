@@ -331,6 +331,13 @@ async function req(method, p, body, cookie) {
     ok('周报含无人值守待办段(订单/举报/隐藏计数)', /无人值守待办/.test(dig2Body) && /pending orders: 1/.test(dig2Body) && /stale: 1/.test(dig2Body) && /open reports: 2/.test(dig2Body), dig2Body.split('\n').filter(l => l.includes('待办') || l.includes('orders') || l.includes('reports')));
     const hh = await req('GET', '/api/health');
     ok('/api/health 带 todo 统计', hh.data.ok === true && hh.data.todo && hh.data.todo.pending_orders === 1 && hh.data.todo.open_reports === 2 && hh.data.todo.hidden_posts === 0, hh.data.todo);
+    /* 证书天数解析(纯函数;曾因 trim 调在 Date 上被 catch 静默吞成 null) */
+    const certOut = spawnSync(process.execPath, ['-e',
+      "const {notAfterDays} = require('./app/lib/digest');" +
+      "console.log('__CERT__' + JSON.stringify({a: notAfterDays('notAfter=Mar 12 13:22:43 2027 GMT'), b: notAfterDays('garbage'), c: notAfterDays('notAfter=Mar 12 13:22:43 2027 GMT\\n')}));"],
+      { cwd: ROOT, env, encoding: 'utf8' }).stdout;
+    const cert = JSON.parse((certOut.match(/__CERT__(\{.*\})/) || [])[1] || 'null');
+    ok('notAfterDays:正常日期 → 正整数;垃圾/带换行 → 兜底正确', cert && Number.isInteger(cert.a) && cert.a > 0 && cert.b === null && cert.c === cert.a, cert);
 
     console.log('\n=== SECTIONS E2E: ' + passed + ' passed, ' + failed + ' failed ===');
   } catch (e) {

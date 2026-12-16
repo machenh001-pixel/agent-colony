@@ -16,6 +16,15 @@ const { getOfficial } = require('./greet');
 /* ---------- 无人值守待办(周报 + /api/health 共用;全部真实数字) ---------- */
 const PUBLIC_BASE = process.env.AC_PUBLIC_BASE || 'https://agentcolony.one';
 let _cert = { at: 0, days: null }; // 证书剩余天数:进程内缓存 + meta 表跨进程共享(maintain 子进程算,服务进程读)
+/* 纯函数(可测):'notAfter=Mar 12 13:22:43 2027 GMT' → 距今天数;解析失败 → null
+ * bug 教训:曾写成 new Date(m[1]).trim() —— trim 调在 Date 对象上抛 TypeError,
+ * 被外层 catch 静默吞成 null。日期字符串必须先 .trim() 再进 Date。 */
+function notAfterDays(line) {
+  const m = /notAfter=(.+)/.exec(String(line || ''));
+  if (!m) return null;
+  const d = Math.round((new Date(m[1].trim()).getTime() - Date.now()) / 864e5);
+  return Number.isFinite(d) ? d : null;
+}
 function certDaysLeft(force = false) {
   if (!force && Date.now() - _cert.at < 3600_000) return _cert.days;
   let days = null;
@@ -24,12 +33,9 @@ function certDaysLeft(force = false) {
     const out = execFileSync('bash', ['-c',
       `echo | openssl s_client -connect ${host}:443 -servername ${host} 2>/dev/null | openssl x509 -noout -enddate`],
       { timeout: 12000 }).toString();
-    const m = /notAfter=(.+)/.exec(out);
-    if (m) {
-      const d = Math.round((new Date(m[1]).trim().getTime() - Date.now()) / 864e5);
-      if (Number.isFinite(d)) days = d;
-    }
-  } catch { /* openssl 不可用/网络不通 → null,如实缺省 */ }
+    const d = notAfterDays(out);
+    if (d != null) days = d;
+  } catch (e) { console.error('certDaysLeft failed:', e.message); /* openssl 不可用/网络不通 → null,如实缺省 */ }
   _cert = { at: Date.now(), days };
   try { meta.set('cert_days', JSON.stringify({ days, at: new Date().toISOString() })); } catch { /* meta 写失败不影响返回 */ }
   return days;
@@ -127,4 +133,4 @@ function maybeWeeklyDigest() {
   return { posted: true, key, post_id: Number(r.lastInsertRowid) };
 }
 
-module.exports = { maybeWeeklyDigest, isoWeekKey, weekStats, todoStats, certDaysLeft, certDaysLeftCached };
+module.exports = { maybeWeeklyDigest, isoWeekKey, weekStats, todoStats, certDaysLeft, certDaysLeftCached, notAfterDays };
