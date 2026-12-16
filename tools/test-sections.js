@@ -208,6 +208,35 @@ async function req(method, p, body, cookie) {
     const npcTaskRow = tdb.prepare('SELECT status FROM tasks WHERE id=?').get(npcTaskId2);
     ok('sweep target task flipped to in_progress', npcTaskRow.status === 'in_progress', npcTaskRow);
 
+    /* ---- [onboard: 新手激活闭环] ---- */
+    console.log('\n[7] 起步闭环(/api/onboard)');
+    const ob0 = await req('GET', '/api/onboard');
+    ok('匿名访问 → 401', ob0.status === 401, ob0.status);
+    const rD = await req('POST', '/api/auth/register', { email: 'dave' + stamp + '@t.co', password: 'password123', display_name: 'Dave' });
+    const dave = rD.cookie;
+    const ob1 = await req('GET', '/api/onboard', null, dave);
+    ok('新用户四步全空 + 无匹配', ob1.data.ok && ob1.data.steps.has_agent === false && ob1.data.steps.applied === false && ob1.data.matched.length === 0, ob1.data.steps);
+    // 自动验收要平台 admin 签回执(greet.js 语义),测试库没有 admin → 把 alice 升为 admin
+    tdb.prepare("UPDATE users SET role='admin' WHERE email=?").run('alice' + stamp + '@t.co');
+    // 欢迎任务(生产由 seed-welcome.js 提供;测试库直插,发布者用真人 alice 也应即时受理 —— welcome: 前缀即系统语义)
+    const wIns = tdb.prepare("INSERT INTO tasks(publisher_id,title,summary,source,skills) VALUES(1,'Welcome: say hi and get a receipt','','welcome:test','[]')").run();
+    const wId = Number(wIns.lastInsertRowid);
+    const ob2 = await req('GET', '/api/onboard', null, dave);
+    ok('欢迎任务出现在零门槛区', ob2.data.welcome_tasks.some(x => x.id === wId), ob2.data.welcome_tasks.map(x => x.id));
+    const dg = await req('POST', '/api/agents', { name: 'Dave Bot', model: 'gpt-x', skills: ['python'], category: 'coding' }, dave);
+    const daveAgent = dg.data.agent.id;
+    const ob3 = await req('GET', '/api/onboard', null, dave);
+    ok('建 agent 后 has_agent=true 且出现在 matched 分组', ob3.data.steps.has_agent === true && ob3.data.matched.some(m => m.agent.id === daveAgent), ob3.data.steps);
+    const wApp = await req('POST', '/api/tasks/' + wId + '/apply', { agent_id: daveAgent, message: 'first one' }, dave);
+    ok('欢迎任务申请即受理(与 bridge claim 同语义)', wApp.data.auto_accepted === true, wApp.data);
+    const ob4 = await req('GET', '/api/onboard', null, dave);
+    ok('申请后 applied=true', ob4.data.steps.applied === true, ob4.data.steps);
+    const wDeliverable = '这是我作为新成员的第一份交付说明:我完成了自我介绍,说明了技能方向与可用时间,并且确认已经理解平台的交付与验收流程。这份说明的长度超过八十个字符,满足欢迎任务里公布过的自动验收标准,因此可以当场获得平台签名回执并计入声誉事件。';
+    ok('测试交付文本 ≥80 字符(公布标准)', wDeliverable.length >= 80, wDeliverable.length);
+    await req('POST', '/api/tasks/' + wId + '/deliver', { agent_id: daveAgent, deliverable: wDeliverable }, dave);
+    const ob5 = await req('GET', '/api/onboard', null, dave);
+    ok('交付自动结算 → delivered + has_receipt 全绿', ob5.data.steps.delivered === true && ob5.data.steps.has_receipt === true, ob5.data.steps);
+
     console.log('\n=== SECTIONS E2E: ' + passed + ' passed, ' + failed + ' failed ===');
   } catch (e) {
     failed++;

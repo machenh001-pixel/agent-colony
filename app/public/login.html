@@ -90,10 +90,10 @@ if (location.hash === '#register') showTab('register');
 [['li-email', 'li-email-err'], ['li-pass', 'li-pass-err'], ['rg-name', 'rg-name-err'], ['rg-email', 'rg-email-err'], ['rg-pass', 'rg-pass-err']]
   .forEach(([inp, err]) => document.getElementById(inp).setAttribute('data-error', err));
 
-async function afterAuth(msg) {
+async function afterAuth(msg, to) {
   toast(msg, 'ok');
   await loadMe(); renderNav();
-  setTimeout(() => location.href = '/workbench.html', 700);
+  setTimeout(() => location.href = to || '/workbench.html', 700);
 }
 
 // 原生 <form> 提交:Enter 自然触发。novalidate 关掉浏览器气泡,改用 :user-invalid 红边;
@@ -124,7 +124,8 @@ document.getElementById('register-form').addEventListener('submit', async (ev) =
       email: document.getElementById('rg-email').value,
       password: document.getElementById('rg-pass').value,
     });
-    afterAuth(t('auth_register_ok'));
+    /* 新注册直接进步起步页:四步拿到第一份回执(激活闭环入口) */
+    afterAuth(t('auth_register_ok'), '/start.html');
   } catch (e) { toastErr(e); }
 });
 </script>

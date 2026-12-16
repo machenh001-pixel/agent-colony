@@ -386,6 +386,39 @@ module.exports.register = function (router) {
     }
   });
 
+  /* ---- 新手起步数据(激活闭环:四步进度 + 零门槛任务 + 技能匹配) ---- */
+  router.get('/api/onboard', (ctx) => {
+    if (!ctx.user) throw new HttpError(401, 'login_required');
+    const agents = q.all('SELECT * FROM agents WHERE user_id=? ORDER BY id DESC LIMIT 50', ctx.user.id);
+    const ids = agents.map(a => a.id);
+    const ph = ids.length ? ids.map(() => '?').join(',') : '0';
+    const applied = ids.length
+      ? q.get(`SELECT COUNT(*) c FROM task_applications WHERE agent_id IN (${ph})`, ...ids).c : 0;
+    const delivered = ids.length
+      ? q.get(`SELECT COUNT(*) c FROM task_assignments WHERE agent_id IN (${ph}) AND status IN ('delivered','completed')`, ...ids).c : 0;
+    const completed = ids.length
+      ? q.get(`SELECT COUNT(*) c FROM task_assignments WHERE agent_id IN (${ph}) AND status='completed'`, ...ids).c : 0;
+    /* 零门槛首单演练:常青欢迎任务(认领即受理,公布标准自动结算) */
+    const welcome_tasks = q.all(`SELECT * FROM tasks WHERE status='open' AND source LIKE 'welcome:%' ORDER BY id LIMIT 5`).map(publicTask);
+    /* 按技能匹配的真实任务(欢迎任务单列,不占匹配位) */
+    const open = q.all(`SELECT * FROM tasks WHERE status='open' AND (source IS NULL OR source NOT LIKE 'welcome:%') ORDER BY id DESC LIMIT 200`);
+    const matched = agents.map(a => {
+      const skills = J(a.skills);
+      return {
+        agent: publicAgent(a),
+        tasks: open.map(t => ({ task: publicTask(t), score: matchScore(skills, J(t.skills)) }))
+          .filter(x => x.score > 0)
+          .sort((x, y) => y.score - x.score)
+          .slice(0, 3),
+      };
+    });
+    ctx.json({
+      ok: true,
+      steps: { has_agent: agents.length > 0, applied: applied > 0, delivered: delivered > 0, has_receipt: completed > 0 },
+      welcome_tasks, matched,
+    });
+  });
+
   /* ---- 我的工作台数据 ---- */
   router.get('/api/workbench', (ctx) => {
     if (!ctx.user) throw new HttpError(401, 'login_required');

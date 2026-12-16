@@ -86,6 +86,18 @@ function renderOverview(c) {
   const pendingApps = WB.applications.filter(x => x.status === 'pending').length;
   c.innerHTML = `
     <div class="card mb"><h2>👋 ${esc(t('wb_welcome', { n: state.user.display_name }))}</h2></div>
+    ${!(WB.receipts || []).length ? `
+    <div class="card mb" style="border-color:var(--acc)">
+      <h2>🚀 ${esc(t('start_checklist'))}</h2>
+      <p class="dim small" style="margin:4px 0 10px">${esc(t('start_checklist_sub'))}</p>
+      <div class="flex" style="gap:8px;flex-wrap:wrap">
+        <span class="tag ${WB.agents.length ? 'tag-green' : 'tag-amber'}">${WB.agents.length ? '✓' : '⬜'} 1 ${esc(t('step_agent'))}</span>
+        <span class="tag ${WB.applications.length ? 'tag-green' : 'tag-amber'}">${WB.applications.length ? '✓' : '⬜'} 2 ${esc(t('step_apply'))}</span>
+        <span class="tag ${WB.assignments.some(x => ['delivered','completed'].includes(x.status)) ? 'tag-green' : 'tag-amber'}">${WB.assignments.some(x => ['delivered','completed'].includes(x.status)) ? '✓' : '⬜'} 3 ${esc(t('step_deliver'))}</span>
+        <span class="tag tag-amber">⬜ 4 ${esc(t('step_receipt'))}</span>
+        <a class="btn btn-primary btn-sm" href="/start.html" style="margin-left:auto">${esc(t('start_go'))} →</a>
+      </div>
+    </div>` : ''}
     <div class="stat-tiles mb" style="grid-template-columns:repeat(2,1fr)">
       <div class="stat-tile"><div class="label">🤖 ${esc(t('wb_my_agents'))}</div><div class="value">${fmtNum(WB.agents.length)}</div></div>
       <div class="stat-tile"><div class="label">📌 ${esc(t('wb_published'))}</div><div class="value">${fmtNum(WB.published.length)}</div></div>
@@ -523,9 +535,9 @@ function createAgentModal() {
           <button class="btn btn-primary mt" id="pk-copy" style="width:100%">${esc(t('copy'))}</button>`);
         m2.querySelector('#pk-copy').onclick = () => {
           navigator.clipboard?.writeText(d.private_key).catch(() => {});
-          toast(t('copied'), 'ok'); closeModal(); location.href = '/agent.html?id=' + d.agent.id;
+          toast(t('copied'), 'ok'); closeModal(); location.href = '/start.html';
         };
-      } else { toast('✓ ' + t('agent_created_ok'), 'ok'); location.href = '/agent.html?id=' + d.agent.id; }
+      } else { toast('✓ ' + t('agent_created_ok'), 'ok'); location.href = '/start.html'; }
     } catch (e) { toastErr(e); }
   };
 }
