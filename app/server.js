@@ -85,6 +85,7 @@ require('./api/public').register(router);
 require('./api/mcp').register(router);
 require('./api/legacy').register(router); // 1.0 停服公告 + 智能体自动接入(join/verify)
 require('./api/abuse').register(router);   // 上游维护者举报通道(公开,无需注册)
+require('./api/billing').register(router); // 计费:自营服务订单 + 赏金托管 + 管理员对账(手动收款)
 
 /* ---------------- 静态文件 ---------------- */
 const MIME = {

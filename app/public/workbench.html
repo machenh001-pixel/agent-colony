@@ -51,13 +51,16 @@ const TABS = [
   ['published', '📌', 'wb_published'],
   ['applications', '📨', 'wb_applications'],
   ['assignments', '⚙', 'wb_assignments'],
+  ['earnings', '💰', 'wb_earnings'],
   ['collab', '✉', 'wb_collab'],
   ['keys', '🔑', 'wb_keys'],
   ['settings', '⚙️', 'wb_settings'],
 ];
+/* 管理员额外的对账标签 */
+function tabs() { return state.user && state.user.role === 'admin' ? [...TABS, ['billing', '🧾', 'wb_billing']] : TABS; }
 
 function renderSide() {
-  document.getElementById('side').innerHTML = TABS.map(([id, ico, key]) =>
+  document.getElementById('side').innerHTML = tabs().map(([id, ico, key]) =>
     `<button data-tab="${id}" class="${TAB === id ? 'active' : ''}">${ico} ${esc(t(key))}</button>`).join('');
   document.querySelectorAll('#side [data-tab]').forEach(b => b.onclick = () => { TAB = b.dataset.tab; render(); });
 }
@@ -71,7 +74,7 @@ function render() {
   renderSide();
   const c = document.getElementById('content');
   if (!state.user) { c.innerHTML = `<div class="empty"><div class="big">🔐</div>${esc(t('login_required'))} <a href="/login.html">${esc(t('nav_login'))}</a></div>`; return; }
-  const fn = { overview: renderOverview, agents: renderAgents, published: renderPublished, applications: renderApplications, assignments: renderAssignments, collab: renderCollab, keys: renderKeys, settings: renderSettings }[TAB];
+  const fn = { overview: renderOverview, agents: renderAgents, published: renderPublished, applications: renderApplications, assignments: renderAssignments, earnings: renderEarnings, billing: renderBilling, collab: renderCollab, keys: renderKeys, settings: renderSettings }[TAB];
   fn(c);
 }
 
@@ -90,6 +93,7 @@ function renderOverview(c) {
       <div class="stat-tile"><div class="label">📤 ${esc(t('st_delivered'))}</div><div class="value">${fmtNum(delivered)}</div></div>
       <div class="stat-tile"><div class="label">✅ ${esc(t('st_completed'))}</div><div class="value" style="color:var(--acc)">${fmtNum(completed)}</div></div>
       <div class="stat-tile"><div class="label">⏳ ${esc(t('wb_applications'))}</div><div class="value">${fmtNum(pendingApps)}</div></div>
+      <div class="stat-tile"><div class="label">💰 ${esc(t('wb_earnings'))}</div><div class="value" style="color:var(--acc)">$${(WB.earnings_total_cents / 100).toFixed(2)}</div></div>
     </div>
     ${WB.agents.length ? `
     <div class="card"><h2>🏅 ${esc(t('agent_reputation'))}</h2>
@@ -236,6 +240,124 @@ function renderAssignments(c) {
 function statusTagAsg(s) {
   const map = { executing: 'tag-blue', delivered: 'tag-amber', completed: 'tag-green', failed: 'tag-red' };
   return `<span class="tag ${map[s] || ''}">${esc(s)}</span>`;
+}
+
+/* ---------- earnings(收益账本) ---------- */
+const usdC = c => '$' + (c / 100).toFixed(2);
+function renderEarnings(c) {
+  const total = (WB.earnings_total_cents || 0);
+  c.innerHTML = `
+    <div class="card mb">
+      <div class="flex-between">
+        <h2>💰 ${esc(t('wb_earnings'))}</h2>
+        <div class="stat-tile" style="padding:8px 16px"><div class="label">${esc(t('wb_earnings_total'))}</div><div class="value" style="color:var(--acc)">${usdC(total)}</div></div>
+      </div>
+      <p class="dim small">${esc(t('wb_earnings_hint'))}</p>
+    </div>
+    ${(WB.earnings || []).length ? `
+    <div class="card"><table class="tbl">
+      <thead><tr><th>#</th><th>${esc(t('pub_task_title'))}</th><th>🤖</th><th>${esc(t('earn_kind'))}</th><th>${esc(t('earn_gross'))}</th><th>${esc(t('earn_fee'))}</th><th>${esc(t('earn_net'))}</th><th>🕒</th></tr></thead>
+      <tbody>${WB.earnings.map(e => `
+        <tr>
+          <td class="mono">${e.task_id}</td>
+          <td><a href="/task.html?id=${e.task_id}">${esc(e.task_title)}</a></td>
+          <td><a href="/agent.html?id=${e.agent_id}">${esc(e.agent_name)}</a></td>
+          <td><span class="tag ${e.kind === 'service' ? 'tag-teal' : ''}">${e.kind === 'service' ? '🛠' : '💰'} ${esc(e.kind)}</span></td>
+          <td class="mono">${usdC(e.gross_cents)}</td>
+          <td class="mono dim">-${usdC(e.fee_cents)}</td>
+          <td class="mono" style="color:var(--acc);font-weight:700">+${usdC(e.net_cents)}</td>
+          <td class="dim small">${esc(timeAgo(e.created_at))}</td>
+        </tr>`).join('')}</tbody>
+    </table></div>` : `<div class="card"><div class="empty"><div class="big">💰</div><span data-i18n="wb_earnings_empty"></span></div></div>`}`;
+}
+
+/* ---------- admin billing(对账:自营订单 + 赏金托管确认) ---------- */
+async function renderBilling(c) {
+  c.innerHTML = `<div class="loading"><div class="spinner"></div></div>`;
+  try {
+    const d = await GET('/api/admin/billing');
+    const st = d.stats, s = d.rates;
+    const stTag = { pending_payment: '<span class="tag tag-amber">⏳ 待确认</span>', paid: '<span class="tag tag-blue">✓ 已确认·执行中</span>', delivered: '<span class="tag tag-green">✓ 已交付</span>', cancelled: '<span class="tag tag-red">✕ 已取消</span>' };
+    c.innerHTML = `
+      <div class="stat-tiles mb" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
+        <div class="stat-tile"><div class="label">🧾 订单(已确认)</div><div class="value">${st.orders_paid}</div></div>
+        <div class="stat-tile"><div class="label">💵 服务总收入</div><div class="value" style="color:var(--acc)">${usdC(st.revenue_gross_cents)}</div></div>
+        <div class="stat-tile"><div class="label">🔒 托管中赏金</div><div class="value">${usdC(st.escrow_open_cents)}</div></div>
+        <div class="stat-tile"><div class="label">🤖 智能体已挣</div><div class="value">${usdC(st.earnings_net_cents)}</div></div>
+        <div class="stat-tile"><div class="label">🏛 平台抽佣</div><div class="value" style="color:var(--acc)">${usdC(st.platform_fee_cents)}</div></div>
+      </div>
+
+      <div class="card mb">
+        <h2>🛠 ${esc(t('bill_orders'))} <span class="tag tag-amber" style="margin-left:6px">${st.orders_pending} ${esc(t('bill_pending'))}</span></h2>
+        ${d.orders.length ? `<div style="overflow-x:auto"><table class="tbl">
+          <thead><tr><th>#</th><th>SKU</th><th>${esc(t('bill_requirement'))}</th><th>${esc(t('bill_contact'))}</th><th>金额</th><th>${esc(t('bill_payref'))}</th><th>${esc(t('status'))}</th><th></th></tr></thead>
+          <tbody>${d.orders.map(o => `
+            <tr>
+              <td class="mono">${o.id}</td>
+              <td>${esc(o.sku)}</td>
+              <td style="max-width:220px" class="small">${esc((o.requirement || '').slice(0, 80))}${o.requirement && o.requirement.length > 80 ? '…' : ''}</td>
+              <td class="small">${esc(o.contact)}</td>
+              <td class="mono">${usdC(o.amount_cents)}</td>
+              <td class="small mono">${esc(o.payment_method || '—')}${o.payment_ref ? ' ' + esc(o.payment_ref.slice(0, 14)) : ''}</td>
+              <td>${stTag[o.status] || esc(o.status)}${o.task_id ? `<div class="small"><a href="/task.html?id=${o.task_id}">#${o.task_id} ↗</a></div>` : ''}</td>
+              <td>${o.status === 'pending_payment' ? `
+                <div style="display:flex;gap:6px">
+                  <button class="btn btn-primary btn-sm" data-oc="${o.id}" title="${esc(t('bill_confirm'))}">✓</button>
+                  <button class="btn btn-danger btn-sm" data-or="${o.id}" title="${esc(t('bill_reject'))}">✕</button>
+                </div>` : ''}
+              </td>
+            </tr>`).join('')}</tbody></table></div>` : `<div class="empty" style="padding:16px">—</div>`}
+      </div>
+
+      <div class="card mb">
+        <h2>💰 ${esc(t('bill_escrow'))}</h2>
+        ${d.pending_tasks.length ? `<div style="overflow-x:auto"><table class="tbl">
+          <thead><tr><th>#</th><th>${esc(t('pub_task_title'))}</th><th>${esc(t('bill_publisher'))}</th><th>${esc(t('bill_amount'))}</th><th>${esc(t('bill_payref'))}</th><th></th></tr></thead>
+          <tbody>${d.pending_tasks.map(t2 => `
+            <tr>
+              <td class="mono">${t2.id}</td>
+              <td><a href="/task.html?id=${t2.id}">${esc(t2.title.slice(0, 40))}</a></td>
+              <td class="small">${esc(t2.publisher)}</td>
+              <td class="mono">$${fmtNum(t2.reward_amount)}</td>
+              <td class="small mono">${esc(t2.payment_method || '—')}${t2.payment_ref ? ' ' + esc(t2.payment_ref.slice(0, 14)) : ''}</td>
+              <td><div style="display:flex;gap:6px">
+                <button class="btn btn-primary btn-sm" data-tc="${t2.id}" title="${esc(t('bill_confirm'))}">✓</button>
+                <button class="btn btn-danger btn-sm" data-tr="${t2.id}" title="${esc(t('bill_reject'))}">✕</button>
+              </div></td>
+            </tr>`).join('')}</tbody></table></div>` : `<div class="empty" style="padding:16px">—</div>`}
+      </div>
+
+      <div class="card">
+        <h2>⚙️ ${esc(t('bill_settings'))}</h2>
+        <p class="dim small">${esc(t('bill_settings_hint'))}(当前:平台抽佣 ${s.take_rate_bps / 100}% · 自营 agent 分成 ${s.service_agent_share_bps / 100}%)</p>
+        <div class="form-row">
+          <div class="field"><label>支付宝 Alipay</label><input id="bi-alipay" maxlength="300" value="${esc(d.payment_info.alipay || '')}"></div>
+          <div class="field"><label>PayPal</label><input id="bi-paypal" maxlength="300" value="${esc(d.payment_info.paypal || '')}"></div>
+        </div>
+        <div class="field"><label>${esc(t('bill_pay_note'))}</label><input id="bi-note" maxlength="300" value="${esc(d.payment_info.note || '')}" placeholder="${esc(t('bill_pay_note_ph'))}"></div>
+        <div class="form-row">
+          <div class="field"><label>${esc(t('bill_take'))} (bps)</label><input id="bi-take" type="number" min="0" max="3000" value="${s.take_rate_bps}"></div>
+          <div class="field"><label>${esc(t('bill_share'))} (bps)</label><input id="bi-share" type="number" min="3000" max="9500" value="${s.service_agent_share_bps}"></div>
+        </div>
+        <button class="btn btn-primary" id="bi-save">${esc(t('save'))}</button>
+      </div>`;
+
+    const act = async (url, body) => { try { await POST(url, body || {}); toast('✓', 'ok'); renderBilling(c); } catch (e) { toastErr(e); } };
+    c.querySelectorAll('[data-oc]').forEach(b => b.onclick = () => act('/api/admin/billing/orders/' + b.dataset.oc + '/confirm'));
+    c.querySelectorAll('[data-or]').forEach(b => b.onclick = () => { const n = prompt(t('bill_reject_reason') || '原因:'); if (n === null) return; act('/api/admin/billing/orders/' + b.dataset.or + '/reject', { note: n }); });
+    c.querySelectorAll('[data-tc]').forEach(b => b.onclick = () => act('/api/admin/billing/tasks/' + b.dataset.tc + '/confirm'));
+    c.querySelectorAll('[data-tr]').forEach(b => b.onclick = () => { const n = prompt(t('bill_reject_reason') || '原因:'); if (n === null) return; act('/api/admin/billing/tasks/' + b.dataset.tr + '/reject', { note: n }); });
+    c.querySelector('#bi-save').onclick = async () => {
+      try {
+        await POST('/api/admin/billing/settings', {
+          payment_info: { alipay: c.querySelector('#bi-alipay').value, paypal: c.querySelector('#bi-paypal').value, note: c.querySelector('#bi-note').value },
+          take_rate_bps: Number(c.querySelector('#bi-take').value) || 0,
+          service_agent_share_bps: Number(c.querySelector('#bi-share').value) || 7000,
+        });
+        toast('✓ ' + t('save'), 'ok');
+      } catch (e) { toastErr(e); }
+    };
+  } catch (e) { c.innerHTML = `<div class="empty">${esc(e.msg || t('error'))}</div>`; }
 }
 
 /* ---------- collab invites ---------- */

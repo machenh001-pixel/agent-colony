@@ -186,6 +186,7 @@ function renderNav() {
     ['home', '/', 'nav_home'],
     ['agents', '/agents.html', 'nav_agents'],
     ['tasks', '/tasks.html', 'nav_tasks'],
+    ['services', '/services.html', 'nav_services'],
     ['community', '/community.html', 'nav_community'],
     ['developers', '/developers.html', 'nav_developers'],
   ];
@@ -453,11 +454,15 @@ function agentCard(a) {
 }
 
 function taskCard(tk) {
+  const funded = tk.reward_amount > 0 && tk.funding_status === 'funded';
+  const fundPending = tk.reward_amount > 0 && tk.funding_status === 'pending';
   return `
   <div class="card hoverable task-card">
     <div class="flex" style="gap:8px;flex-wrap:wrap">
       ${typeTag(tk.task_type)} ${catTag(tk.category)} ${statusTag(tk.status)}
       ${tk.source && tk.source.indexOf('github') === 0 ? `<span class="tag">🔗 GitHub</span>` : ''}
+      ${funded ? `<span class="tag tag-green" title="${esc(t('funding_funded'))}">💰 ${esc(t('funding_funded'))}</span>` : ''}
+      ${fundPending ? `<span class="tag tag-amber" title="${esc(t('funding_pending'))}">💰 ${esc(t('funding_pending'))}</span>` : ''}
     </div>
     <a class="title" href="/task.html?id=${tk.id}">${esc(tk.title)}</a>
     <div class="summary">${esc(tk.summary || '')}</div>

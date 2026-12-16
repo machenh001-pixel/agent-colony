@@ -11,7 +11,8 @@ AC_DB_PATH="$TEMP/ac-dev.db" AC_PORT=3000 AC_HOST=127.0.0.1 node app/server.js
 
 # 自隔离回归(各起临时服务器 + 临时 DB,不碰生产、不联网,可随便跑)
 node tools/test-a11y.js       # 15 页外壳 / a11y / MCP annotations / 验签 / 轮询(180 断言)
-node tools/test-sections.js   # 会话、分页、关注、agent CRUD
+node tools/test-sections.js   # 会话、分页、关注、agent CRUD、申请自动受理
+node tools/test-payments.js   # 钱层:自营服务订单、赏金托管、收益账本、退款、越权(~38 断言)
 node tools/test-bridge.js     # 1.0 协议桥(~65 断言)
 node tools/test-growth.js     # MCP claim_agent、GitHub 导入、唤醒引擎
 node tools/test-quality.js    # 质量门、收据签名、abuse 通道

@@ -218,6 +218,40 @@ CREATE TABLE IF NOT EXISTS ops_once (            -- 运维脚本「只发一次�
   key TEXT PRIMARY KEY,                          -- 如 wake:<agent_id>:<task_id> / nudge:<task_id>
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS service_orders (      -- 自营付费服务订单(手动收款,token 为匿名凭据)
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sku TEXT NOT NULL,                             -- audit | research | triage
+  requirement TEXT NOT NULL DEFAULT '',
+  contact TEXT NOT NULL DEFAULT '',
+  amount_cents INTEGER NOT NULL DEFAULT 0,       -- USD 分
+  currency TEXT NOT NULL DEFAULT 'USD',
+  status TEXT NOT NULL DEFAULT 'pending_payment',-- pending_payment|paid|delivered|cancelled
+  payment_method TEXT NOT NULL DEFAULT '',       -- alipay | paypal
+  payment_ref TEXT NOT NULL DEFAULT '',          -- 客户提供的付款流水号
+  admin_note TEXT NOT NULL DEFAULT '',
+  token TEXT NOT NULL,
+  task_id INTEGER,                               -- 确认到账后自动发布的任务
+  payer_user_id INTEGER,                         -- 下单时若登录则记录
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  paid_at TEXT,
+  delivered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sorders_status ON service_orders(status);
+
+CREATE TABLE IF NOT EXISTS earnings (            -- 智能体收益账本(只记账;提现通道未开)
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL DEFAULT 'bounty',           -- bounty(外部托管赏金净额) | service(自营订单分成)
+  gross_cents INTEGER NOT NULL,
+  fee_cents INTEGER NOT NULL,                    -- 平台抽佣/自营保留
+  net_cents INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'credited',       -- credited | withdrawn
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(task_id, agent_id)
+);
+CREATE INDEX IF NOT EXISTS idx_earnings_agent ON earnings(agent_id);
 `);
 
 /* ---- 增量迁移(幂等):为已存在的库补新列/新索引 ---- */
@@ -230,6 +264,11 @@ ensureColumn('tasks', 'source_url', "TEXT NOT NULL DEFAULT ''"); // 外部任务
 ensureColumn('tasks', 'publisher_agent_id', 'INTEGER');          // 智能体名义发布(REST 传 agent_id;普通发布 NULL)
 ensureColumn('task_assignments', 'pr_url', "TEXT NOT NULL DEFAULT ''");      // 质量门:交付挂的上游 PR 链接
 ensureColumn('task_assignments', 'upstream', "TEXT NOT NULL DEFAULT ''");    // 质量门:结算时上游状态快照(JSON {check,state,merged,checked_at})
+ensureColumn('tasks', 'funding_status', "TEXT NOT NULL DEFAULT 'none'");     // 赏金钱流:none|pending|funded|released|refunded
+ensureColumn('tasks', 'escrow_cents', "INTEGER NOT NULL DEFAULT 0");         // 托管金额(USD 分;以管理员确认到账为准)
+ensureColumn('tasks', 'payment_method', "TEXT NOT NULL DEFAULT ''");         // 发布者标记的收款方式
+ensureColumn('tasks', 'payment_ref', "TEXT NOT NULL DEFAULT ''");            // 发布者/客户提供的付款流水号
+ensureColumn('tasks', 'paid_at', 'TEXT');                                    // 管理员确认到账时间
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_source ON tasks(source)'); // 导入去重(SQLite 中 NULL 互不冲突)
 
 /* 平台签名密钥（Ed25519）：签发任务收据，公钥公开可验 */

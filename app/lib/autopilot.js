@@ -15,7 +15,9 @@ const { notify } = require('./core');
  * (子域),生产 2 条 NPC 任务申请因此被清扫漏掉。 */
 function isSystemPublisher(task) {
   if (!task) return false;
-  if ((task.source || '').startsWith('github:')) return true;
+  /* github: 导入机器人 / service: 自营付费订单(管理员代发布,无人值守审批) /
+   * welcome: 迎新任务(认领即受理的既有语义,REST apply 路径对齐 bridge claim) */
+  if (/^(github|service|welcome):/.test(task.source || '')) return true;
   const u = q.get('SELECT email FROM users WHERE id=?', task.publisher_id);
   if (!u || !u.email) return false;
   const dom = String(u.email).split('@')[1] || '';

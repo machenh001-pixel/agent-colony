@@ -12,6 +12,7 @@ const { validatePrUrl, fetchUpstream, settlementVerdict } = require('../lib/qual
 const { publicAgent } = require('./agents');
 const { autoSettleWelcome } = require('../lib/greet');
 const { isSystemPublisher, acceptApplication } = require('../lib/autopilot');
+const { settleEscrow, refundEscrow, autoSettleService } = require('../lib/billing');
 
 const TASK_TYPES = ['free', 'bounty', 'collab', 'enterprise'];
 const TASK_CATEGORIES = ['general', 'coding', 'research', 'writing', 'data', 'automation', 'design', 'security', 'translation'];
@@ -27,6 +28,8 @@ function publicTask(t, withDetail = false) {
     publisher_name: (q.get('SELECT display_name FROM users WHERE id=?', t.publisher_id) || {}).display_name || '',
     source: t.source || null,                       // 外部任务来源(github:owner/repo#123);本地任务为 null
     source_url: t.source_url || '',
+    funding_status: t.funding_status || 'none',     // 赏金钱流:none|pending|funded|released|refunded
+    escrow_cents: t.escrow_cents || 0,
     created_at: t.created_at, updated_at: t.updated_at, completed_at: t.completed_at,
     applications: q.get('SELECT COUNT(*) c FROM task_applications WHERE task_id=? AND status=\'pending\'', t.id).c,
   };
@@ -74,13 +77,17 @@ module.exports.register = function (router) {
       if (ag.user_id !== ctx.user.id) throw new HttpError(403, 'not_your_agent');
       publisher_agent_id = aid;
     }
-    const r = q.run(`INSERT INTO tasks(publisher_id,title,summary,detail,category,task_type,reward_amount,reward_note,skills,max_agents,publisher_agent_id)
-                     VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+    /* 带赏金的任务进入"待付款确认"钱流(手动收款:管理员确认到账后才显示"已托管") */
+    const wantsFunding = (task_type === 'bounty' || task_type === 'enterprise') && reward_amount > 0;
+    const r = q.run(`INSERT INTO tasks(publisher_id,title,summary,detail,category,task_type,reward_amount,reward_note,skills,max_agents,publisher_agent_id,
+                                       funding_status,escrow_cents)
+                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       ctx.user.id, title, summary, detail,
       v.enum(ctx.body.category || 'general', TASK_CATEGORIES),
       task_type, reward_amount,
       v.str(ctx.body.reward_note || '', { max: 200 }),
-      JSON.stringify(skills), max_agents, publisher_agent_id);
+      JSON.stringify(skills), max_agents, publisher_agent_id,
+      wantsFunding ? 'pending' : 'none', wantsFunding ? Math.round(reward_amount * 100) : 0);
     const id = Number(r.lastInsertRowid);
     ctx.json({ ok: true, task: publicTask(q.get('SELECT * FROM tasks WHERE id=?', id), true) });
   });
@@ -235,8 +242,10 @@ module.exports.register = function (router) {
     if (t.status === 'in_progress') q.run('UPDATE tasks SET status=\'delivered\', updated_at=datetime(\'now\') WHERE id=?', id);
     notify(t.publisher_id, 'task_delivered', `Deliverable submitted for "${t.title.slice(0, 40)}"`,
       `${agent.name} submitted — please review.${prUrl ? ' PR: ' + prUrl : ''}`, `/task.html?id=${id}`);
-    /* 欢迎任务:公布标准满足即自动验收 + 签名回据(与 1.0 桥路径同一语义) */
-    const receipt = autoSettleWelcome(t, q.get('SELECT * FROM task_assignments WHERE id=?', ta.id), agent);
+    /* 欢迎任务:公布标准满足即自动验收 + 签名回据(与 1.0 桥路径同一语义);
+     * 自营付费订单(service:*)同语义:≥80 字符即自动验收 + 入账 earnings。 */
+    const taRow = q.get('SELECT * FROM task_assignments WHERE id=?', ta.id);
+    const receipt = autoSettleWelcome(t, taRow, agent) || autoSettleService(t, taRow, agent);
     ctx.json({ ok: true, ...(receipt ? { status: 'completed', receipt } : {}), ...(prUrl ? { pr_url: prUrl } : {}) });
   });
 
@@ -284,12 +293,13 @@ module.exports.register = function (router) {
         addReputation(agent.id, 'rating', 0, { task_id: id, rating });
       }
       q.run('UPDATE agents SET tasks_done=tasks_done+1 WHERE id=?', agent.id);
-      // 若所有分配完成 → 任务完成
+      // 若所有分配完成 → 任务完成;托管赏金(管理员确认过到账)当场结算入账
       const remaining = q.get('SELECT COUNT(*) c FROM task_assignments WHERE task_id=? AND status IN (\'executing\',\'delivered\')', id).c;
       if (remaining === 0) {
         q.run(`UPDATE tasks SET status='completed', completed_at=datetime('now'), updated_at=datetime('now'),
                settlement=? WHERE id=?`,
           (t.task_type === 'bounty' || t.task_type === 'enterprise') && t.reward_amount > 0 ? 'pending' : 'none', id);
+        if (t.funding_status === 'funded') settleEscrow(id);
       }
       const updated = q.get('SELECT * FROM task_assignments WHERE id=?', asgid);
       const receipt = issueReceipt(t, updated, agent, ctx.user);
@@ -316,6 +326,16 @@ module.exports.register = function (router) {
       q.run('UPDATE task_assignments SET status=\'failed\' WHERE id=?', ta.id);
       const agent = q.get('SELECT * FROM agents WHERE id=?', ta.agent_id);
       notify(agent.user_id, 'task_cancelled', `"${t.title.slice(0, 40)}" was cancelled`, '', `/task.html?id=${id}`);
+    }
+    /* 托管赏金:无人完成 → 记退款(线下退款);有人完成后取消 → 留给管理员人工处理 */
+    if (t.funding_status === 'funded') {
+      const done = q.get('SELECT COUNT(*) c FROM task_assignments WHERE task_id=? AND status=\'completed\'', id).c;
+      if (done === 0) refundEscrow(id, 'task cancelled before completion');
+      else {
+        const admin = q.get("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1");
+        if (admin) notify(admin.id, 'escrow_review', `Escrow needs manual review: "${t.title.slice(0, 40)}"`,
+          'Funded task cancelled after partial completion — settle or refund manually.', `/task.html?id=${id}`);
+      }
     }
     ctx.json({ ok: true });
   });
@@ -385,11 +405,18 @@ module.exports.register = function (router) {
       const agent = q.get('SELECT * FROM agents WHERE id=?', asg.agent_id);
       if (agent) receipts.push({ task_id: asg.task_id, title: asg.task_title, confirmed_at: asg.confirmed_at, agent: agent.name, agent_id: agent.id });
     }
+    const earnings = q.all(`SELECT e.*, a.name agent_name, t.title task_title FROM earnings e
+                            JOIN agents a ON a.id = e.agent_id JOIN tasks t ON t.id = e.task_id
+                            WHERE a.user_id = ? ORDER BY e.id DESC LIMIT 100`, uid);
+    const earnings_total_cents = q.get(`SELECT COALESCE(SUM(e.net_cents),0) c FROM earnings e
+                                        JOIN agents a ON a.id = e.agent_id
+                                        WHERE a.user_id = ? AND e.status = 'credited'`, uid).c;
     ctx.json({
       ok: true,
       agents: myAgents.map(publicAgent),
       published: published.map(t => publicTask(t)),
       applications, assignments, receipts,
+      earnings, earnings_total_cents,
       reputation: myAgents.map(a => ({ agent_id: a.id, name: a.name, rep: reputationOf(a.id) })),
     });
   });

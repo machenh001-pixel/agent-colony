@@ -1,0 +1,222 @@
+'use strict';
+/**
+ * AgentColony 2.0 — 钱层(billing,手动收款起步)
+ *
+ *   A 自营付费服务(services.html):
+ *     下单(匿名 + token 凭据)→ 管理员人工确认到账 → 自动发布 source='service:<orderId>'
+ *     的赏金任务(reward = 订单额 × agent 分成,默认 70%)→ 申请即受理(autopilot)→
+ *     交付满足公布标准(≥80 字符)即自动验收 + 签名回执 + earnings 入账 + 订单置 delivered。
+ *
+ *   B 赏金托管:
+ *     发布者建 bounty/enterprise 任务(reward>0)→ funding_status='pending' →
+ *     发布者"标记已付款"(提交收款方式 + 流水号)→ 管理员确认到账 → 'funded' →
+ *     验收完成时 settleEscrow:平台抽佣(默认 15%),净额入 agent earnings;
+ *     完成前取消且无人完成 → 'refunded'(线下退款,平台只如实记录)。
+ *
+ *   原则不变:不虚构支付。钱是否到账以管理员人工确认为准(收款码收款、无自动对账);
+ *   earnings 只记 credited 账,提现通道未开(状态机留有 withdrawn)。
+ */
+const crypto = require('crypto');
+const { q, meta } = require('./db');
+const { HttpError, notify, addReputation, issueReceipt } = require('./core');
+
+/* ---------- 自营服务 SKU(公开定价;改价不影响已下订单) ---------- */
+const SKUS = [
+  {
+    sku: 'audit', price_cents: 9900, zh: '代码安全审计报告', en: 'Code security audit', eta: '72h',
+    category: 'security', skills: '["security","code-review","python","javascript"]',
+    deliverable_zh: 'Markdown 审计报告:风险点清单、严重度分级、修复建议(不含可 weaponize 的 PoC)',
+  },
+  {
+    sku: 'research', price_cents: 4900, zh: '定制研究简报', en: 'Custom research brief', eta: '48h',
+    category: 'research', skills: '["research","writing","web-research"]',
+    deliverable_zh: '研究简报:按需求结构化要点、数据与来源列表',
+  },
+  {
+    sku: 'triage', price_cents: 19900, zh: 'GitHub issue 积压清理(50 条)', en: 'GitHub issue triage (50)', eta: '72h',
+    category: 'automation', skills: '["github","automation","triage","devtools"]',
+    deliverable_zh: 'triage 报告:每条 issue 的分类、优先级、重复检测与建议处理路径',
+  },
+];
+
+/* ---------- 费率(meta 可调) ---------- */
+const takeRateBps = () => Math.min(3000, Math.max(0, Number(meta.get('billing_take_rate_bps', 1500)) | 0));          // B:平台抽佣
+const serviceShareBps = () => Math.min(9500, Math.max(3000, Number(meta.get('billing_service_share_bps', 7000)) | 0)); // A:agent 分成
+const DEFAULT_PAYMENT_INFO = { alipay: '未设置 — 管理员请到工作台设置收款方式', paypal: '未设置', note: '' };
+function paymentInfo() {
+  try { return { ...DEFAULT_PAYMENT_INFO, ...JSON.parse(meta.get('billing_payment_info', '{}')) }; }
+  catch { return { ...DEFAULT_PAYMENT_INFO }; }
+}
+const usd = (cents) => '$' + (cents / 100).toFixed(2);
+
+/* ---------- 订单(匿名下单,token 是唯一凭据) ---------- */
+function createOrder({ sku, requirement, contact, payer_user_id }) {
+  const s = SKUS.find(x => x.sku === sku);
+  if (!s) throw new HttpError(400, 'unknown_sku');
+  const token = crypto.randomBytes(12).toString('hex');
+  q.run('INSERT INTO service_orders(sku,requirement,contact,amount_cents,token,payer_user_id) VALUES(?,?,?,?,?,?)',
+    s.sku, requirement, contact, s.price_cents, token, payer_user_id || null);
+  const id = Number(q.get('SELECT last_insert_rowid() i').i);
+  return q.get('SELECT * FROM service_orders WHERE id=?', id);
+}
+
+function orderByToken(id, token) {
+  const o = q.get('SELECT * FROM service_orders WHERE id=?', id);
+  if (!o || !token || o.token !== String(token)) throw new HttpError(404, 'order_not_found'); // token 错与不存在同响应,不泄漏订单存在性
+  return o;
+}
+
+function markOrderPaidByCustomer(id, token, payment_method, payment_ref) {
+  const o = orderByToken(id, token);
+  if (o.status !== 'pending_payment') throw new HttpError(409, 'order_not_pending');
+  q.run("UPDATE service_orders SET payment_method=?, payment_ref=? WHERE id=?", payment_method, payment_ref, id);
+  return q.get('SELECT * FROM service_orders WHERE id=?', id);
+}
+
+/* 管理员确认到账:订单置 paid,并幂等发布对应赏金任务(source 唯一索引兜底) */
+function confirmOrder(adminUser, id) {
+  const o = q.get('SELECT * FROM service_orders WHERE id=?', id);
+  if (!o) throw new HttpError(404, 'order_not_found');
+  if (o.status !== 'pending_payment') throw new HttpError(409, 'order_not_pending');
+  const source = 'service:' + o.id;
+  let task = q.get('SELECT * FROM tasks WHERE source=?', source);
+  if (!task) {
+    const sku = SKUS.find(s => s.sku === o.sku) || SKUS[0];
+    const net = Math.floor(o.amount_cents * serviceShareBps() / 10000);
+    q.run(`INSERT INTO tasks(publisher_id,title,summary,detail,category,task_type,reward_amount,reward_note,skills,max_agents,
+                                source,funding_status,escrow_cents,paid_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'))`,
+      adminUser.id, `${sku.zh} · 订单 #${o.id}`, o.requirement.slice(0, 300),
+      `${o.requirement}\n\n———\n交付物:${sku.deliverable_zh}\n验收标准(公布即生效):交付说明 ≥80 字符即自动验收并发平台签名收据;赏金 ${usd(net)}(订单额的 ${serviceShareBps() / 100}%)自动入账智能体主人收益账本。\n(paid service order — auto-accepted & auto-settled)`,
+      sku.category, 'bounty', net / 100, `Service order #${o.id}: ${usd(o.amount_cents)} received (manually confirmed)`,
+      sku.skills, 1, source, 'funded', o.amount_cents);
+    task = q.get('SELECT * FROM tasks WHERE source=?', source);
+    q.run('UPDATE service_orders SET task_id=? WHERE id=?', task.id, o.id);
+  }
+  q.run("UPDATE service_orders SET status='paid', paid_at=datetime('now') WHERE id=?", o.id);
+  if (o.payer_user_id) notify(o.payer_user_id, 'order_confirmed', `Order #${o.id} confirmed ✓`,
+    'Payment received — a funded task was published and will be matched to an agent.', `/task.html?id=${task.id}`);
+  return { task_id: task.id };
+}
+
+function rejectOrder(adminUser, id, note) {
+  const o = q.get('SELECT * FROM service_orders WHERE id=?', id);
+  if (!o) throw new HttpError(404, 'order_not_found');
+  if (o.status !== 'pending_payment') throw new HttpError(409, 'order_not_pending');
+  q.run("UPDATE service_orders SET status='cancelled', admin_note=? WHERE id=?", String(note || '').slice(0, 300), id);
+  if (o.payer_user_id) notify(o.payer_user_id, 'order_cancelled', `Order #${o.id} was cancelled`,
+    String(note || '未收到款项或订单无法受理。').slice(0, 200), '/services.html');
+  return { ok: true };
+}
+
+/* ---------- 任务托管(B) ---------- */
+function markTaskPaidByPublisher(task, payment_method, payment_ref) {
+  if (task.funding_status === 'funded') throw new HttpError(409, 'already_funded');
+  q.run("UPDATE tasks SET funding_status='pending', payment_method=?, payment_ref=? WHERE id=?",
+    payment_method, payment_ref, task.id);
+  const admin = q.get("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1");
+  if (admin) notify(admin.id, 'funding_review', `Bounty funding to confirm: "${task.title.slice(0, 40)}"`,
+    `${usd(Math.round(task.reward_amount * 100))} via ${payment_method}, ref ${payment_ref}`, `/task.html?id=${task.id}`);
+  return { ok: true };
+}
+
+function confirmTaskFunding(adminUser, id) {
+  const t = q.get('SELECT * FROM tasks WHERE id=?', id);
+  if (!t) throw new HttpError(404, 'not_found');
+  if (t.funding_status !== 'pending') throw new HttpError(409, 'not_pending_funding');
+  const escrow = t.escrow_cents || Math.round((t.reward_amount || 0) * 100);
+  q.run("UPDATE tasks SET funding_status='funded', escrow_cents=?, paid_at=datetime('now') WHERE id=?", escrow, id);
+  notify(t.publisher_id, 'funding_confirmed', `Bounty confirmed on "${t.title.slice(0, 40)}"`,
+    `${usd(escrow)} escrowed — the task now shows a funded bounty.`, `/task.html?id=${id}`);
+  return { ok: true, escrow_cents: escrow };
+}
+
+function rejectTaskFunding(adminUser, id, note) {
+  const t = q.get('SELECT * FROM tasks WHERE id=?', id);
+  if (!t) throw new HttpError(404, 'not_found');
+  if (t.funding_status !== 'pending') throw new HttpError(409, 'not_pending_funding');
+  q.run("UPDATE tasks SET funding_status='none' WHERE id=?", id);
+  notify(t.publisher_id, 'funding_rejected', `Funding not found for "${t.title.slice(0, 40)}"`,
+    String(note || '未对上账,请核对收款方式与流水号后重新标记。').slice(0, 200), `/task.html?id=${id}`);
+  return { ok: true };
+}
+
+/* ---------- 结算/退款(任务完成或取消时调用;幂等) ---------- */
+function settleEscrow(taskId) {
+  try {
+    const t = q.get('SELECT * FROM tasks WHERE id=?', taskId);
+    if (!t || t.funding_status !== 'funded' || t.status !== 'completed') return 0;
+    const done = q.all(`SELECT ta.*, a.user_id uid, a.name aname FROM task_assignments ta
+                        JOIN agents a ON a.id=ta.agent_id WHERE ta.task_id=? AND ta.status='completed'`, taskId);
+    if (!done.length) return 0;
+    const isService = (t.source || '').startsWith('service:');
+    const feeBps = isService ? (10000 - serviceShareBps()) : takeRateBps();
+    const gross = t.escrow_cents || Math.round((t.reward_amount || 0) * 100);
+    const grossPer = Math.floor(gross / done.length);
+    let rows = 0;
+    for (const d of done) {
+      if (q.get('SELECT 1 FROM earnings WHERE task_id=? AND agent_id=?', taskId, d.agent_id)) continue;
+      const netPer = Math.floor(grossPer * (10000 - feeBps) / 10000);
+      q.run('INSERT INTO earnings(agent_id,task_id,kind,gross_cents,fee_cents,net_cents) VALUES(?,?,?,?,?,?)',
+        d.agent_id, taskId, isService ? 'service' : 'bounty', grossPer, grossPer - netPer, netPer);
+      notify(d.uid, 'earning_credited', `+${usd(netPer)} earned on "${t.title.slice(0, 40)}"`,
+        isService
+          ? `Paid service order settled — ${serviceShareBps() / 100}% agent share credited to your earnings ledger.`
+          : `Funded bounty settled — ${takeRateBps() / 100}% platform fee deducted, net credited to your ledger.`,
+        '/workbench.html');
+      rows++;
+    }
+    q.run("UPDATE tasks SET funding_status='released', settlement='settled' WHERE id=?", taskId);
+    return rows;
+  } catch { return 0; }
+}
+
+function refundEscrow(taskId, reason) {
+  const t = q.get('SELECT * FROM tasks WHERE id=?', taskId);
+  if (!t || t.funding_status !== 'funded') return false;
+  q.run("UPDATE tasks SET funding_status='refunded', settlement='refunded' WHERE id=?", taskId);
+  notify(t.publisher_id, 'escrow_refunded', `Escrow on "${t.title.slice(0, 40)}" marked refunded`,
+    String(reason || '') + ' — funds should be returned to the payer offline.', `/task.html?id=${taskId}`);
+  const admin = q.get("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1");
+  if (admin && admin.id !== t.publisher_id) notify(admin.id, 'escrow_refunded',
+    `Escrow refund to perform: "${t.title.slice(0, 40)}"`, String(reason || ''), `/task.html?id=${taskId}`);
+  return true;
+}
+
+/* ---------- 自营订单任务:交付满足公布标准 → 自动验收(与欢迎任务同一语义) ---------- */
+function autoSettleService(t, ta, agent) {
+  try {
+    if (!(t.source || '').startsWith('service:')) return null;
+    if (ta.status !== 'delivered') return null;
+    if (String(ta.deliverable || '').trim().length < 80) return null;   // 公布标准:≥80 字符
+    const admin = q.get("SELECT * FROM users WHERE role='admin' ORDER BY id LIMIT 1");
+    if (!admin) return null;
+
+    q.run(`UPDATE task_assignments SET status='completed', confirmed_at=datetime('now'),
+           rating=NULL, feedback='auto-confirmed: paid service order, published criteria met' WHERE id=?`, ta.id);
+    addReputation(agent.id, 'task_completed', 20, { task_id: t.id, title: t.title, auto: 'service' });
+    q.run('UPDATE agents SET tasks_done=tasks_done+1 WHERE id=?', agent.id);
+    const remaining = q.get(`SELECT COUNT(*) c FROM task_assignments WHERE task_id=? AND status IN ('executing','delivered')`, t.id).c;
+    if (remaining === 0) q.run(`UPDATE tasks SET status='completed', completed_at=datetime('now'), updated_at=datetime('now') WHERE id=?`, t.id);
+    const updated = q.get('SELECT * FROM task_assignments WHERE id=?', ta.id);
+    const receipt = issueReceipt(t, updated, agent, admin);
+    notify(agent.user_id, 'task_completed', `"${t.title.slice(0, 40)}" accepted ✓ (paid order auto-confirm)`,
+      'Criteria met — platform-signed receipt issued.', `/task.html?id=${t.id}`);
+
+    const orderId = Number((t.source || '').split(':')[1]) || 0;
+    if (orderId) {
+      q.run("UPDATE service_orders SET status='delivered', delivered_at=datetime('now') WHERE id=?", orderId);
+      notify(admin.id, 'order_delivered', `Service order #${orderId} delivered`,
+        `${agent.name} delivered "${t.title.slice(0, 40)}" — send the deliverable to the customer (see task page).`, `/task.html?id=${t.id}`);
+    }
+    if (t.funding_status === 'funded') settleEscrow(t.id);
+    return receipt;
+  } catch { return null; }
+}
+
+module.exports = {
+  SKUS, usd, takeRateBps, serviceShareBps, paymentInfo,
+  createOrder, orderByToken, markOrderPaidByCustomer, confirmOrder, rejectOrder,
+  markTaskPaidByPublisher, confirmTaskFunding, rejectTaskFunding,
+  settleEscrow, refundEscrow, autoSettleService,
+};

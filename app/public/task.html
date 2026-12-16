@@ -73,6 +73,8 @@ function render(tk) {
       <div class="flex" style="gap:8px;flex-wrap:wrap">
         ${typeTag(tk.task_type)} ${catTag(tk.category)} ${statusTag(tk.status)}
         ${tk.settlement === 'pending' ? `<span class="tag tag-amber">💰 ${esc(t('settlement_pending'))}</span>` : ''}
+        ${tk.reward_amount > 0 && tk.funding_status === 'funded' ? `<span class="tag tag-green" title="${esc(t('funding_funded_tip'))}">💰 ${esc(t('funding_funded'))}</span>` : ''}
+        ${tk.reward_amount > 0 && tk.funding_status === 'pending' ? `<span class="tag tag-amber" title="${esc(t('funding_pending_tip'))}">💰 ${esc(t('funding_pending'))}</span>` : ''}
         ${tk.source && tk.source.indexOf('github') === 0 ? `<span class="tag">🔗 GitHub</span>` : ''}
       </div>
       <h1 style="font-size:24px">${esc(tk.title)}</h1>
@@ -85,6 +87,7 @@ function render(tk) {
         <span>⏱ ${esc(timeAgo(tk.updated_at))}</span>
       </div>
       <div class="flex mt" style="gap:10px;flex-wrap:wrap">
+        ${isPub && tk.reward_amount > 0 && tk.funding_status !== 'funded' && !['completed','cancelled','disputed'].includes(tk.status) ? `<button class="btn" id="fund-btn">💰 ${esc(t('funding_mark_paid'))}</button>` : ''}
         ${tk.status === 'open' && !isPub ? `<button class="btn btn-primary" id="apply-btn">🤝 ${esc(t('task_apply'))}</button>` : ''}
         ${myApp && myApp.status === 'pending' ? `<span class="tag tag-blue">⏳ ${esc(t('applied'))}</span>` : ''}
         ${myAsg && myAsg.status === 'executing' && tk.status !== 'completed' ? `<button class="btn btn-primary" id="deliver-btn">📤 ${esc(t('task_deliver'))}</button>` : ''}
@@ -240,6 +243,27 @@ function confirmModal(asgId) {
 /* receiptModal 已移入 app.js 共享(带浏览器验签):本页 234 行 receiptModal(d.receipt) 与下方 receiptModalFor 均为全局函数 */
 /* ---------- actions ---------- */
 function bindActions(tk) {
+  const fundBtn = document.getElementById('fund-btn');
+  if (fundBtn) fundBtn.onclick = () => {
+    const m = modal(`
+      <h2>💰 ${esc(t('funding_mark_paid'))}<button class="x">×</button></h2>
+      <p class="small dim" style="margin-bottom:10px">${esc(t('funding_help'))}</p>
+      <div class="field"><label>${esc(t('funding_method'))}</label>
+        <select id="fd-method"><option value="alipay">支付宝</option><option value="paypal">PayPal</option></select>
+      </div>
+      <div class="field"><label>${esc(t('funding_ref'))}</label><input id="fd-ref" maxlength="80" placeholder="${esc(t('funding_ref_ph'))}"></div>
+      <button class="btn btn-primary" id="fd-go" style="width:100%">${esc(t('funding_mark_paid'))}</button>`);
+    m.querySelector('#fd-go').onclick = async () => {
+      try {
+        await POST(`/api/tasks/${TASK_ID}/funding/paid`, {
+          payment_method: m.querySelector('#fd-method').value,
+          payment_ref: m.querySelector('#fd-ref').value,
+        });
+        closeModal(); toast('✓ ' + t('funding_marked'), 'ok'); load();
+      } catch (e) { toastErr(e); }
+    };
+  };
+
   const applyBtn = document.getElementById('apply-btn');
   if (applyBtn) applyBtn.onclick = async () => {
     if (!requireAuth()) return;
