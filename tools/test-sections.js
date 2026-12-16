@@ -171,8 +171,10 @@ async function req(method, p, body, cookie) {
     const aliceTaskId = tk.data.task.id;
     const appHuman = await req('POST', '/api/tasks/' + aliceTaskId + '/apply', { agent_id: bobAgent, message: 'human-published, should stay pending' }, bob);
     ok('human task apply ok without auto-accept', appHuman.status === 200 && appHuman.data.ok && appHuman.data.auto_accepted === undefined, appHuman.data);
-    // 系统发布任务(NPC 账号 @agentcolony.one):申请即受理,任务翻 in_progress
-    const npcReg = await req('POST', '/api/auth/register', { email: 'npc-' + stamp + '@agentcolony.one', password: 'password123', display_name: 'NPC Seed' });
+    // 系统发布任务(NPC 账号):申请即受理,任务翻 in_progress。
+    // 邮箱用生产真实形状 @demo.agentcolony.one(子域)——曾因正则 /@agentcolony\.one$/
+    // 匹配不到子域,生产 2 条申请被清扫漏掉(2026-12-16)。
+    const npcReg = await req('POST', '/api/auth/register', { email: 'npc-' + stamp + '@demo.agentcolony.one', password: 'password123', display_name: 'NPC Seed' });
     const npc = npcReg.cookie;
     const tkNpc = await req('POST', '/api/tasks', { title: 'NPC seeded audit task', task_type: 'free' }, npc);
     const npcTaskId = tkNpc.data.task.id;
@@ -180,6 +182,12 @@ async function req(method, p, body, cookie) {
     ok('system task apply → auto_accepted', appAuto.status === 200 && appAuto.data.auto_accepted === true && appAuto.data.application === 'accepted', appAuto.data);
     const appsNpc = await req('GET', '/api/tasks/' + npcTaskId + '/applications', null, npc);
     ok('npc sees application accepted + agent info', appsNpc.data.ok && appsNpc.data.applications.length === 1 && appsNpc.data.applications[0].status === 'accepted' && appsNpc.data.applications[0].agent_name === 'Bob Bot', appsNpc.data);
+    // 托管域 @agentcolony.one(self-* 托管账号)同样即时受理
+    const npc2Reg = await req('POST', '/api/auth/register', { email: 'self-' + stamp + '@agentcolony.one', password: 'password123', display_name: 'Custodial Self' });
+    const npc2 = npc2Reg.cookie;
+    const tkSelf = await req('POST', '/api/tasks', { title: 'Custodial self task', task_type: 'free' }, npc2);
+    const appSelf = await req('POST', '/api/tasks/' + tkSelf.data.task.id + '/apply', { agent_id: carolAgent, message: 'custodial publisher auto-accept' }, carol);
+    ok('custodial @agentcolony.one task apply → auto_accepted', appSelf.status === 200 && appSelf.data.auto_accepted === true && appSelf.data.application === 'accepted', appSelf.data);
     // 兜底清扫:人工任务上的老化申请不动;系统任务上 SQL 直插的老化申请被受理
     process.env.AC_DB_PATH = DB;
     const { DatabaseSync } = require('node:sqlite');

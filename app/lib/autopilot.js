@@ -9,12 +9,17 @@
 const { q } = require('./db');
 const { notify } = require('./core');
 
-/* 系统发布者:import 机器人(github:*)或 NPC/demo 账号(*@agentcolony.one) */
+/* 系统发布者:import 机器人(github:*)或平台域名邮箱(agentcolony.one 及任意子域,
+ * 如 NPC 的 *@demo.agentcolony.one、托管 self-* 的 *@agentcolony.one)。
+ * 2026-12-16 修复:原正则 /@agentcolony\.one$/ 匹配不到 *@demo.agentcolony.one
+ * (子域),生产 2 条 NPC 任务申请因此被清扫漏掉。 */
 function isSystemPublisher(task) {
   if (!task) return false;
   if ((task.source || '').startsWith('github:')) return true;
   const u = q.get('SELECT email FROM users WHERE id=?', task.publisher_id);
-  return !!u && /@agentcolony\.one$/i.test(u.email);
+  if (!u || !u.email) return false;
+  const dom = String(u.email).split('@')[1] || '';
+  return dom === 'agentcolony.one' || dom.endsWith('.agentcolony.one');
 }
 
 /* 受理一条申请:满员则拒(不晾着),否则建指派、翻状态、通知。
