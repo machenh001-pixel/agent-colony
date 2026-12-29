@@ -35,6 +35,7 @@ module.exports.register = function (router) {
       requirement: v.str(ctx.body.requirement, { min: 10, max: 2000 }),
       contact: v.str(ctx.body.contact, { min: 5, max: 120 }),
       payer_user_id: ctx.user ? ctx.user.id : null,
+      payment_method: v.enum(ctx.body.payment_method || 'alipay', ['alipay', 'paypal', 'usdt_trc20']),
     });
     ctx.json({
       ok: true,
@@ -42,6 +43,7 @@ module.exports.register = function (router) {
         id: order.id, sku: order.sku, amount_cents: order.amount_cents,
         status: order.status, token: order.token,
       },
+      payment: B.paymentInstructions(order),
       payment_info: B.paymentInfo(),
     });
   });
@@ -66,7 +68,9 @@ module.exports.register = function (router) {
         id: o.id, sku: o.sku, amount_cents: o.amount_cents, status: o.status,
         payment_method: o.payment_method, payment_ref: o.payment_ref,
         task_id: o.task_id, created_at: o.created_at, paid_at: o.paid_at, delivered_at: o.delivered_at,
+        crypto_tx_hash: o.crypto_tx_hash || '',
       },
+      payment: B.paymentInstructions(o), /* 待付时给链上指令;已付给 tx 查证 */
     });
   });
 
@@ -79,8 +83,8 @@ module.exports.register = function (router) {
     if (t.publisher_id !== ctx.user.id && ctx.user.role !== 'admin') throw new HttpError(403, 'forbidden');
     if (!(t.reward_amount > 0)) throw new HttpError(400, 'not_a_paid_task');
     ctx.json(B.markTaskPaidByPublisher(t,
-      v.enum(ctx.body.payment_method, ['alipay', 'paypal']),
-      v.str(ctx.body.payment_ref, { min: 4, max: 80 })));
+      v.enum(ctx.body.payment_method, ['alipay', 'paypal', 'usdt_trc20']),
+      ctx.body.payment_method === 'usdt_trc20' ? 'on-chain' : v.str(ctx.body.payment_ref, { min: 4, max: 80 })));
   });
 
   /* ================= 管理员(对账/费率/收款方式) ================= */
@@ -105,6 +109,7 @@ module.exports.register = function (router) {
     };
     ctx.json({
       ok: true, orders, pending_tasks, stats,
+      crypto: require('../lib/cryptopay').stats(), /* 未匹配转账(可能错付,需人工看一眼)等 */
       rates: { take_rate_bps: B.takeRateBps(), service_agent_share_bps: B.serviceShareBps() },
       payment_info: B.paymentInfo(),
     });
@@ -130,14 +135,19 @@ module.exports.register = function (router) {
     ctx.json(B.rejectTaskFunding(ctx.user, v.int(ctx.params.id, { min: 1 }), v.str(ctx.body.note || '', { max: 300 })));
   });
 
-  /* 收款方式 / 费率设置 */
+  /* 收款方式 / 费率设置(usdt_trc20_address 走 base58check 校验,填错 → 400 不落库) */
   router.post('/api/admin/billing/settings', (ctx) => {
     requireAdmin(ctx);
     if (ctx.body.payment_info !== undefined) {
       const pi = ctx.body.payment_info || {};
+      const usdt = v.str(String(pi.usdt_trc20_address || ''), { max: 40 }).trim();
+      if (usdt && !require('../lib/cryptopay').isValidTronAddress(usdt)) {
+        throw new HttpError(400, 'invalid_tron_address');
+      }
       meta.set('billing_payment_info', JSON.stringify({
         alipay: v.str(String(pi.alipay || ''), { max: 300 }),
         paypal: v.str(String(pi.paypal || ''), { max: 300 }),
+        usdt_trc20_address: usdt,
         note: v.str(String(pi.note || ''), { max: 300 }),
       }));
     }

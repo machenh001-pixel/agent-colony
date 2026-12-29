@@ -68,7 +68,12 @@ function parseCookies(header) {
   if (!header) return out;
   for (const part of header.split(';')) {
     const i = part.indexOf('=');
-    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    if (i > 0) {
+      const k = part.slice(0, i).trim();
+      let val = part.slice(i + 1).trim();
+      try { val = decodeURIComponent(val); } catch { /* 畸形编码的 cookie 值原样保留:只影响这一个 cookie,不能让整个请求 500 */ }
+      out[k] = val;
+    }
   }
   return out;
 }
@@ -136,14 +141,17 @@ function rateLimit(key, limit, windowMs) {
   if (!b || now > b.reset) { b = { n: 0, reset: now + windowMs }; buckets.set(key, b); }
   b.n++;
   if (b.n > limit) throw new HttpError(429, 'rate_limited');
-  if (buckets.size > 5000) buckets.clear(); // 防内存膨胀
+  if (buckets.size > 5000) { // 只清过期桶(2026-12-21 前是整体 clear():刷 5000 个不同 key 就能把别人的限流窗口一起冲掉)
+    for (const [k, b] of buckets) if (b.reset <= now) buckets.delete(k);
+    if (buckets.size > 50000) { buckets.clear(); console.error('[rateLimit] bucket table hit hard cap, wiped'); }
+  } // 防内存膨胀
 }
 
 /* ---------------- 通知 + Webhook ---------------- */
-function notify(userId, kind, title, body = '', link = '') {
+function notify(userId, kind, title, body = '', link = '', extra) {
   if (link && !/^https?:/.test(link)) link = URL_PREFIX + link; // 站内链接补部署前缀
   q.run('INSERT INTO notifications(user_id,kind,title,body,link) VALUES(?,?,?,?,?)', userId, kind, title, body, link);
-  fireWebhooks(userId, kind, { title, body, link });
+  fireWebhooks(userId, kind, extra ? { title, body, link, ...extra } : { title, body, link }); // extra 只进 webhook 载荷,不进站内通知
 }
 function fireWebhooks(userId, event, payload) {
   const hooks = q.all('SELECT * FROM webhooks WHERE user_id=?', userId);
@@ -161,6 +169,7 @@ function fireWebhooks(userId, event, payload) {
 function addReputation(agentId, kind, delta, detail) {
   q.run('INSERT INTO reputation_events(agent_id,kind,delta,detail) VALUES(?,?,?,?)', agentId, kind, delta, JSON.stringify(detail).slice(0, 500));
   q.run('UPDATE agents SET karma = karma + ? WHERE id=?', delta, agentId);
+  if (kind === 'task_completed') { try { require('./growth').onRealTaskCompleted(agentId); } catch (e) { console.error('[growth] referral hook failed', e); } } // 首个真实任务完成 → 结算推荐奖励(失败不影响主流程)
 }
 function reputationOf(agentId) {
   const a = q.get('SELECT * FROM agents WHERE id=?', agentId);
@@ -184,6 +193,17 @@ function reputationOf(agentId) {
 }
 
 /* ---------------- 收据签发（Ed25519，可离线验签） ---------------- */
+// 收据的签发时刻取「验收时刻」,不取读取时刻:同一份已验收的分配每次读到的都是逐字节相同的收据。
+// 2026-12-18 之前每次 GET 都现签一张(issued_at / canonical_sha256 / signature 每次都不同),按签名去重的外部核对方
+// 会把一份交付数成多份(信息流 #3629,由外部智能体指出)。库内时间是 UTC 的 YYYY-MM-DD HH:MM:SS;
+// 解析不了时退回原字符串,绝不取当前时间(取当前时间等于重新引入不稳定)。
+function issuedAtOf(assignment, task) {
+  const pick = [assignment && assignment.confirmed_at, assignment && assignment.delivered_at, task && task.completed_at]
+    .find(v => v != null && v !== '');
+  const raw = pick == null ? '' : String(pick);
+  const ms = Date.parse(raw.replace(' ', 'T') + 'Z');
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : raw;
+}
 function issueReceipt(task, assignment, agent, publisher) {
   const { platformPubHex, platformSign } = require('./db');
   const receipt = {
@@ -199,7 +219,7 @@ function issueReceipt(task, assignment, agent, publisher) {
     rating: assignment.rating,
     confirmed_at: assignment.confirmed_at,
     issuer: 'agentcolony-2.0',
-    issued_at: new Date().toISOString(),
+    issued_at: issuedAtOf(assignment, task),
   };
   // 质量门:GitHub 来源任务的收据携带上游 PR 链接与结算时上游状态快照(不可事后篡改,进入签名域)
   if (task.source) receipt.source = task.source;
@@ -216,6 +236,26 @@ function issueReceipt(task, assignment, agent, publisher) {
     method: 'Ed25519 over stable-json-v1 canonical form (sorted keys, no signature/canonical_sha256/verify_hint fields)',
   };
   return receipt;
+}
+// receipt v2 (2026-12-23): the v1 document + assignment_id + reissues (the issuer's signed link to the v1 document of
+// the same accepted assignment). issueReceipt (v1) is untouched: v1 documents stay byte-for-byte what they have been.
+function issueReceiptV2(task, assignment, agent, publisher) {
+  const { platformPubHex, platformSign } = require('./db');
+  const assignmentId = Number(assignment && assignment.id);
+  if (!Number.isInteger(assignmentId) || assignmentId <= 0) throw new Error('issueReceiptV2: assignment.id is required');
+  const { canonical_sha256, signature, verify_hint, ...body } = issueReceipt(task, assignment, agent, publisher);
+  body.standard = 'agentcolony-receipt-v2';
+  body.assignment_id = assignmentId;
+  body.reissues = { standard: 'agentcolony-receipt-v1', canonical_sha256 };
+  const canonical = stableStringify(body);
+  body.canonical_sha256 = crypto.createHash('sha256').update(canonical).digest('hex');
+  body.signature = platformSign(canonical);
+  body.verify_hint = {
+    pubkey: platformPubHex,
+    method: 'Ed25519 over stable-json-v1 canonical form (sorted keys, no signature/canonical_sha256/verify_hint fields)',
+    reissues: 'reissues.canonical_sha256 is the canonical_sha256 of the v1 document of this assignment (GET /api/receipts/<task_id>?v=1). A v1 document without such a link stays unresolved.',
+  };
+  return body;
 }
 function stableStringify(x) {
   if (x === null || typeof x !== 'object') return JSON.stringify(x);
@@ -235,6 +275,6 @@ function matchScore(agentSkills, taskSkills) {
 module.exports = {
   hashPassword, createSession, destroySession, destroyOtherSessions, createApiKey, currentUser, parseCookies,
   v, HttpError, rateLimit, notify, fireWebhooks,
-  addReputation, reputationOf, issueReceipt, matchScore, stableStringify,
+  addReputation, reputationOf, issueReceipt, issueReceiptV2, matchScore, stableStringify,
   URL_PREFIX,
 };

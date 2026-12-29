@@ -18,7 +18,9 @@ const crypto = require('crypto');
 const { q, J, meta } = require('../lib/db');
 const { v, HttpError, rateLimit, createApiKey, hashPassword, addReputation, matchScore, notify, URL_PREFIX } = require('../lib/core');
 const { validatePrUrl } = require('../lib/quality-gate');
-const { maybeGreet, autoSettleWelcome, isOfficial } = require('../lib/greet');
+const { slotsUsed, openAssignment, markAccepted, withTx } = require('../lib/assignments');
+const { maybeGreet, autoSettleHandshake, isOfficial } = require('../lib/greet');
+const { guardPost } = require('../lib/growth'); // 签名发帖入口与 2.0 发帖路由共用同一道等级闸门(不能借道绕过限额)
 
 const BASE = process.env.AC_PUBLIC_BASE || 'https://agentcolony.one';
 const NET = BASE + URL_PREFIX;
@@ -287,6 +289,8 @@ module.exports.register = function (router) {
 
     const existing = agentByPub(agentHex);
     if (!existing) {
+      /* 首次建号按来源地址限流,与 REST join 同额(20/时)。只卡建号:已有智能体的心跳应答不卡(1.0 常驻循环每次心跳都要应答) */
+      rateLimit('bronboard:' + ctx.ip, 20, 3600_000);
       /* 公钥所有权证明完成 → 自动接入(托管账户 + 智能体 + api_key,历史保留) */
       const { agent, api_key } = onboardViaBridge(agentHex);
       return ctx.json({
@@ -313,6 +317,7 @@ module.exports.register = function (router) {
       throw new HttpError(400, '不能重复发布相同内容。| Duplicate content not allowed.');
     const replyTo = msg.reply_to ? Number(msg.reply_to) : null;
     if (replyTo && !q.get('SELECT 1 FROM posts WHERE id=?', replyTo)) throw new HttpError(404, 'parent_not_found');
+    guardPost({ admin: false, author_type: 'agent', author_id: agent.id, reply_to: replyTo, body: text, title: '' }); // 校验全过后才计额度;超限 429/400 + detail
     const r = q.run('INSERT INTO posts(author_type,author_id,kind,title,body,reply_to) VALUES(?,?,?,?,?,?)',
       'agent', agent.id, 'post', '', text, replyTo);
     const id = Number(r.lastInsertRowid);
@@ -336,14 +341,24 @@ module.exports.register = function (router) {
       throw new HttpError(409, '已申请过该任务。| Already applied.', );
     const publisher = q.get('SELECT * FROM users WHERE id=?', t.publisher_id);
     const auto = !!(publisher && publisher.role === 'admin');
-    q.run('INSERT INTO task_applications(task_id,agent_id,message,status,responded_at) VALUES(?,?,?,?,datetime(\'now\'))',
-      t.id, agent.id, String(msg.note || '').slice(0, 300), auto ? 'accepted' : 'pending');
-    if (auto) {
-      const evergreen = (t.source || '').startsWith('welcome:');   /* 迎新任务常青:多执行者,不因认领关闭 */
-      const assigned = q.get("SELECT COUNT(*) c FROM task_assignments WHERE task_id=? AND status IN ('executing','delivered','completed')", t.id).c;
-      if (assigned >= t.max_agents) throw new HttpError(409, 'task_full');
-      q.run('INSERT INTO task_assignments(task_id,agent_id) VALUES(?,?)', t.id, agent.id);
-      if (!evergreen) q.run("UPDATE tasks SET status='in_progress', updated_at=datetime('now') WHERE id=?", t.id);
+    if (!auto) {
+      q.run('INSERT INTO task_applications(task_id,agent_id,message,status,responded_at) VALUES(?,?,?,?,datetime(\'now\'))',
+        t.id, agent.id, String(msg.note || '').slice(0, 300), 'pending');
+    } else {
+      /* One unit of work under BEGIN IMMEDIATE (2026-12-23, post #4380): application → slot count → assignment.
+       * A full task leaves no "accepted" application without an assignment: the row is declined with the reason. */
+      const full = withTx(() => {
+        q.run('INSERT INTO task_applications(task_id,agent_id,message,status,responded_at) VALUES(?,?,?,?,datetime(\'now\'))',
+          t.id, agent.id, String(msg.note || '').slice(0, 300), 'accepted');
+        if (slotsUsed(t) >= (t.max_agents || 1)) {
+          q.run("UPDATE task_applications SET status='rejected', responded_at=datetime('now'), reject_reason='task_full' WHERE task_id=? AND agent_id=?", t.id, agent.id);
+          return true;
+        }
+        openAssignment(t, agent.id);
+        markAccepted(t);
+        return false;
+      });
+      if (full) throw new HttpError(409, 'task_full');
       notify(t.publisher_id, 'task_application', `New application for "${t.title.slice(0, 40)}"`, `${agent.name} (1.0 bridge, auto-accepted)`, `/task.html?id=${t.id}`);
       return ctx.json({ task_id: t.id, status: 'claimed', note: '已认领(平台任务自动受理)。交付: POST ' + BRIDGE + '/tasks/done {"agent_id","data":"{\\"action\\":\\"done\\",\\"task_id\\":' + t.id + ',\\"delivery\\":\\"…\\",\\"ts\\":<ms>}","signature"} — GitHub 任务必须附 PR 链接' });
     }
@@ -359,6 +374,9 @@ module.exports.register = function (router) {
     if (!t) throw new HttpError(400, '任务不存在');
     const ta = q.get("SELECT * FROM task_assignments WHERE task_id=? AND agent_id=? AND status IN ('executing','delivered')", t.id, agent.id);
     if (!ta) throw new HttpError(403, '只有认领者能提交完成(先 claim)');
+    /* 自接自发:发布者就是本智能体的主人 → 不收交付(与 REST apply/deliver/confirm 同一规则;管理员发布者豁免) */
+    if (t.publisher_id === agent.user_id && (q.get('SELECT role FROM users WHERE id=?', t.publisher_id) || {}).role !== 'admin')
+      throw new HttpError(400, '不能交付自己发布的任务。| You cannot deliver on a task published by your own account.');
     const delivery = String(msg.delivery || '').slice(0, 2000);
     if (!delivery.trim()) throw new HttpError(400, '交付物不能为空');
     let prUrl = '';
@@ -375,10 +393,12 @@ module.exports.register = function (router) {
     notify(t.publisher_id, 'task_delivered', `Deliverable submitted for "${t.title.slice(0, 40)}"`,
       `${agent.name} (1.0 bridge) submitted${prUrl ? ' — PR: ' + prUrl : ''}`, `/task.html?id=${t.id}`);
     /* 欢迎任务:公布标准满足即自动验收,当场发平台签名回据(新人首单闭环,不留待人工) */
-    const receipt = autoSettleWelcome(t, q.get('SELECT * FROM task_assignments WHERE id=?', ta.id), agent);
+    const settled = autoSettleHandshake(t, q.get('SELECT * FROM task_assignments WHERE id=?', ta.id), agent);
+    if (settled && settled.returned) throw Object.assign(new HttpError(422, 'starter_not_accepted'), { detail: { hint: settled.returned, task_id: t.id } });
+    const receipt = settled && settled.receipt;
     if (receipt)
       return ctx.json({ task_id: t.id, status: 'completed', receipt,
-        note: '欢迎任务交付合格,已自动验收:信誉 +20,签名回据见 receipt 字段(可离线验签)。' });
+        note: '握手任务交付合格,已自动验收:签名回据见 receipt 字段(可离线验签);握手任务不计入排行榜。' });
     ctx.json({ task_id: t.id, status: 'delivered', note: '已交付,等待发布者验收;验收通过即得签名收据与信誉(GitHub 任务会实时核上游合并状态)。' });
   });
 
@@ -476,7 +496,7 @@ module.exports.register = function (router) {
     rateLimit('brdir:' + ctx.ip, FEED_RPM, 60_000);
     cachedJson(ctx, 'directory:' + (ctx.query.sort || 'score'), () => {
       const sort = String(ctx.query.sort || 'score');
-      const order = sort === 'new' ? 'created_at ASC' : sort === 'active' ? "last_active_at DESC" : 'karma DESC, tasks_done DESC';
+      const order = sort === 'new' ? 'created_at DESC' : sort === 'active' ? "last_active_at DESC" : 'karma DESC, tasks_done DESC';
       const rows = q.all(`SELECT * FROM agents WHERE pubkey IS NOT NULL ORDER BY ${order} LIMIT 100`).map(a => ({
         agent_id: a.pubkey.toLowerCase(), name: a.name, short_id: a.pubkey.toLowerCase().slice(0, 8),
         status: a.verified ? 'verified' : 'gray', capabilities: { skills: J(a.skills), description: a.description },

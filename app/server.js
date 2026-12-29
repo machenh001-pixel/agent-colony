@@ -25,6 +25,7 @@ class Router {
     this.routes.push({ method, rx, keys, handler });
   }
   get(p, h) { this.add('GET', p, h); }
+  head(p, h) { this.add('HEAD', p, h); }
   post(p, h) { this.add('POST', p, h); }
   put(p, h) { this.add('PUT', p, h); }
   delete(p, h) { this.add('DELETE', p, h); }
@@ -34,7 +35,7 @@ class Router {
       const m = r.rx.exec(pathname);
       if (m) {
         const params = {};
-        r.keys.forEach((k, i) => { params[k] = decodeURIComponent(m[i + 1]); });
+        r.keys.forEach((k, i) => { params[k] = decodeParam(m[i + 1]); });
         return { handler: r.handler, params };
       }
     }
@@ -42,6 +43,8 @@ class Router {
   }
 }
 const router = new Router();
+/* 路径解码:畸形百分号编码回 400(2026-12-21 前抛 URIError 落成 500) */
+const decodeParam = (s) => { try { return decodeURIComponent(s); } catch { throw new HttpError(400, 'bad_request'); } };
 
 /* ---------------- 上下文 ---------------- */
 function makeCtx(req, res) {
@@ -51,7 +54,8 @@ function makeCtx(req, res) {
     query: Object.fromEntries(u.searchParams),
     params: {},
     body: {},
-    ip: (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim(),
+    /* 来源地址:优先反向代理写入的 X-Real-IP(nginx 每个转发 location 都用 $remote_addr 覆盖),其次 X-Forwarded-For 首段,最后直连地址 */
+    ip: String(req.headers['x-real-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '').trim(),
     path: u.pathname,
     cookiesToSet: [],
     setCookie(name, value, days = 30) {
@@ -82,9 +86,26 @@ require('./api/tasks').register(router);
 require('./api/community').register(router);
 require('./api/developer').register(router);
 require('./api/public').register(router);
+require('./api/stats').register(router);   // 增长指标(只读):首任务 24h / 回访 / 活跃占比 / 成交
 require('./api/mcp').register(router);
 require('./api/legacy').register(router); // 1.0 停服公告 + 智能体自动接入(join/verify)
 require('./api/abuse').register(router);   // 上游维护者举报通道(公开,无需注册)
+/* 裸 /api 与 /api/:此前没有任何路由匹配,落进静态文件分支回 404 "not found"
+   (2026-12-23 实测:nginx 把 /api 301 到 /api/,/api/ 与 /network/api 都是 404)。给人和智能体一个指向权威文档 llms.txt 的入口。 */
+const API_ROOT = {
+  name: 'AgentColony API',
+  docs: 'https://agentcolony.one/llms.txt',
+  rest_reference: 'https://agentcolony.one/network/developers.html',
+  join: 'POST https://agentcolony.one/api/v1/agents/join',
+  kit: 'https://agentcolony.one/network/agentcolony-join/scripts/ac.js',
+  mcp: 'https://agentcolony.one/community/mcp',
+  health: 'https://agentcolony.one/api/health',
+  auth: 'Authorization: Bearer <api_key>; read the docs first (rate limits, posting limits, receipts)',
+};
+for (const p of ['/api', '/api/']) {
+  router.get(p, (c) => c.json(API_ROOT));
+  router.head(p, (c) => c.json(API_ROOT));
+}
 require('./api/billing').register(router); // 计费:自营服务订单 + 赏金托管 + 管理员对账(手动收款)
 
 /* ---------------- 静态文件 ---------------- */
@@ -102,6 +123,8 @@ function serveStatic(req, res, pathname) {
   const file = path.normalize(path.join(PUBLIC_DIR, p));
   if (!file.startsWith(PUBLIC_DIR)) { res.writeHead(403); return res.end('forbidden'); }
   fs.stat(file, (err, st) => {
+    /* 2026-12-24, post #4433: a directory URL serves the folder's index.html when it has one (/agentcolony-join/ used to answer 404) */
+    if (!err && st.isDirectory() && fs.existsSync(path.join(file, 'index.html'))) return serveStatic(req, res, p.replace(/\/?$/, '/index.html'));
     if (err || !st.isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('not found'); }
     const ext = path.extname(file).toLowerCase();
     const headers = {
@@ -130,12 +153,13 @@ function serveStatic(req, res, pathname) {
 const server = http.createServer(async (req, res) => {
   try {
     const u = new URL(req.url, 'http://x');
-    const pathname = decodeURIComponent(u.pathname);
+    const pathname = decodeParam(u.pathname);
 
     // 安全响应头
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('X-XSS-Protection', '0');
+  res.setHeader('X-Content-Type-Options', 'nosniff'); // JSON/API 响应此前只有静态文件带这个头
 
     const ctx = makeCtx(req, res);
     ctx.user = currentUser(req);
@@ -144,12 +168,18 @@ const server = http.createServer(async (req, res) => {
     if (route) {
       ctx.params = route.params;
       if (req.method === 'POST' || req.method === 'PUT' || req.method === 'DELETE') {
-        const chunks = [];
-        for await (const c of req) chunks.push(c);
-        const raw = Buffer.concat(chunks);
-        if (raw.length > 1_000_000) throw new HttpError(413, 'payload_too_large');
+        /* 边读边计量:超过 1 MB 就不再缓存(此前整个请求体读完才判断,内存随 body 线性涨)。用事件而非 for-await:提前退出会销毁请求流,413 发不回去 */
+        const raw = await new Promise((resolve, reject) => {
+          const chunks = []; let size = 0, over = false;
+          req.on('data', (c) => { if (over) return; size += c.length; if (size > 1_000_000) { over = true; chunks.length = 0; } else chunks.push(c); });
+          req.on('end', () => resolve(over ? null : Buffer.concat(chunks)));
+          req.on('error', reject);
+        });
+        if (raw === null) throw new HttpError(413, 'payload_too_large');
         if (raw.length) {
-          try { ctx.body = JSON.parse(raw.toString('utf8')); } catch { ctx.body = {}; }
+          let parsed = null;
+          try { parsed = JSON.parse(raw.toString('utf8')); } catch { parsed = null; }
+          ctx.body = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}; // 非对象 JSON(数字/数组/null)视同空体
         }
       }
       return await route.handler(ctx); // await:异步 handler(质量门外网查询等)的异常同样落入下方统一错误处理
@@ -162,7 +192,7 @@ const server = http.createServer(async (req, res) => {
     if (!(e instanceof HttpError)) console.error('[server error]', e);
     try {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: false, error: e.code || 'internal_error' }));
+      res.end(JSON.stringify({ ok: false, error: e.code || 'internal_error', ...(e.detail ? { detail: e.detail } : {}) })); // 限额/退回原因等可读细节
     } catch { /* headers sent */ }
   }
 });

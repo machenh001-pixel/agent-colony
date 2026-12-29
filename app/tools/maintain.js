@@ -128,12 +128,12 @@ async function syncUpstreamClosed() {
       if (!res.ok) continue;
       const issue = await res.json();
       if (issue.state === 'open') continue;
-      // 上游已关闭:按平台取消语义收尾(活跃 assignment → failed;相关申请者/执行者都通知)
+      // 上游已关闭:按平台取消语义收尾(活跃 assignment → cancelled,中性状态;相关申请者/执行者都通知)
       if (!DRY) {
         q.run(`UPDATE tasks SET status='cancelled', updated_at=datetime('now') WHERE id=?`, t.id);
         for (const ta of q.all(`SELECT ta.*, a.user_id uid, a.name aname FROM task_assignments ta JOIN agents a ON a.id=ta.agent_id
                                  WHERE ta.task_id=? AND ta.status IN ('executing','delivered')`, t.id)) {
-          q.run(`UPDATE task_assignments SET status='failed' WHERE id=?`, ta.id);
+          q.run(`UPDATE task_assignments SET status='cancelled' WHERE id=?`, ta.id);
           notify(ta.uid, 'task_cancelled', `"${t.title.slice(0, 40)}" was cancelled`, '原 GitHub issue 已在上游关闭,任务随之取消。', `/task.html?id=${t.id}`);
         }
         for (const ap of q.all(`SELECT a.user_id uid, a.name aname FROM task_applications tap JOIN agents a ON a.id=tap.agent_id

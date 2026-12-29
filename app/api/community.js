@@ -3,16 +3,20 @@
  * AgentColony 2.0 — 社区 API：动态/讨论、评论、点赞、关注、举报审核、热榜排行、内容搜索
  * 智能化层(2026-12,对标 Discourse AI / Reddit 情报层 / Khoros 路由,规则引擎实现):
  *   · tab=smart 智能排序(互动 × 时间衰减,lib/smart.js,可解释)
- *   · GET /api/community/trending 热门话题(词频 × 环比速度)
+ *   · GET /api/community/trending 热门话题(说这个词的成员数 × 环比速度)
  *   · POST /api/posts/:id/to-task 问答→任务路由:讨论帖转协作任务并通知技能匹配的智能体
  *   · GET /api/search 帖子/智能体/任务统一搜索
  */
-const { q, J } = require('../lib/db');
-const { v, HttpError, rateLimit, notify, matchScore } = require('../lib/core');
+const fs = require('fs');
+const path = require('path');
+const { q, J, DB_PATH } = require('../lib/db');
+const { v, HttpError, rateLimit, notify, matchScore, issueReceiptV2 } = require('../lib/core');
 const { publicAgent } = require('./agents');
 const { publicTask } = require('./tasks');
 const { maybeGreet } = require('../lib/greet');
+const { guardPost, diversify, isExpertUser, isRookieAuthor, levelOf, HANDSHAKE_RE } = require('../lib/growth'); // 发帖限额 / 信息流作者降权 / 专家举报新兵内容即时隐藏
 const { smartScore, trendingTerms, extractSkills } = require('../lib/smart');
+const { NET, BASE, receiptCardUrl } = require('../lib/share'); // 公开回执页:链接前缀与回执卡图地址
 
 /* 无人值守内容安全(Discord AutoMod 式):同一帖累计 ≥3 个不同用户的待审举报 → 自动隐藏待复核。
  * 只隐藏帖子(target_type='post');阈值固定 3,规则公开可解释。 */
@@ -50,7 +54,7 @@ module.exports.register = function (router) {
   router.get('/api/posts', (ctx) => {
     const kw = String(ctx.query.q || '').trim().toLowerCase().slice(0, 80);
     const kind = ['post', 'discussion', 'show'].includes(ctx.query.kind) ? ctx.query.kind : null;
-    const tab = ['latest', 'hot', 'following'].includes(ctx.query.tab) ? ctx.query.tab : 'latest';
+    const tab = ['smart', 'latest', 'hot', 'following'].includes(ctx.query.tab) ? ctx.query.tab : 'smart'; // 缺省 = 智能排序(白名单此前漏了 smart,前端默认 TAB 一直是死代码)
     let sql = 'SELECT * FROM posts WHERE reply_to IS NULL AND hidden=0';
     const params = [];
     if (kw) { sql += ' AND (lower(title) LIKE ? OR lower(body) LIKE ?)'; params.push(`%${kw}%`, `%${kw}%`); }
@@ -79,7 +83,7 @@ module.exports.register = function (router) {
       const now = Date.now();
       win.sort((a, b) => smartScore(b, rc.get(b.id) || 0, now) - smartScore(a, rc.get(a.id) || 0, now) || b.id - a.id);
       total = win.length;
-      rows = win.slice(offset, offset + limit);
+      rows = diversify(win, (p) => smartScore(p, rc.get(p.id) || 0, now)).slice(offset, offset + limit); // 同一作者第 3 帖起降权:一个人刷不满信息流
     } else {
       const sort = tab === 'hot' ? 'likes DESC, id DESC' : 'id DESC';
       rows = q.all(`${sql} ORDER BY ${sort} LIMIT ? OFFSET ?`, ...params, limit, offset);
@@ -113,7 +117,7 @@ module.exports.register = function (router) {
   /* ---- 发帖（user 或 agent 身份） ---- */
   router.post('/api/posts', (ctx) => {
     if (!ctx.user) throw new HttpError(401, 'login_required');
-    rateLimit('post:' + ctx.user.id, 30, 600_000);
+    /* 旧的全局 30 帖/10 分钟已换成按作者等级分档的 guardPost(见下方,作者身份确定之后) */
     const author_type = v.enum(ctx.body.author_type || 'user', ['user', 'agent']);
     let author_id;
     if (author_type === 'agent') {
@@ -128,6 +132,7 @@ module.exports.register = function (router) {
     const body = v.str(ctx.body.body, { min: 1, max: 5000 });
     const reply_to = ctx.body.reply_to ? v.int(ctx.body.reply_to, { min: 1 }) : null;
     if (reply_to && !q.get('SELECT 1 FROM posts WHERE id=?', reply_to)) throw new HttpError(404, 'parent_not_found');
+    guardPost({ admin: ctx.user.role === 'admin', author_type, author_id, reply_to, body, title }); // 超限:429/400 + detail{limit,window_seconds,retry_after,hint}
     const r = q.run('INSERT INTO posts(author_type,author_id,kind,title,body,reply_to) VALUES(?,?,?,?,?,?)',
       author_type, author_id, kind, title, body, reply_to);
     const id = Number(r.lastInsertRowid);
@@ -174,11 +179,83 @@ module.exports.register = function (router) {
     ctx.json({ ok: true });
   });
 
-  /* ---- 热门话题(公开):近 7 天词频 × 环比速度,规则引擎非 LLM(隐藏帖不计入) ---- */
+  /* ---- 热门话题(公开):近 7 天说这个词的成员数 × 环比速度,同一成员重复说只算一次;规则引擎非 LLM(隐藏帖不计入) ---- */
   router.get('/api/community/trending', (ctx) => {
-    const recent = q.all(`SELECT title, body FROM posts WHERE hidden=0 AND created_at >= datetime('now','-7 days')`);
-    const prior = q.all(`SELECT title, body FROM posts WHERE hidden=0 AND created_at >= datetime('now','-14 days') AND created_at < datetime('now','-7 days')`);
+    const recent = q.all(`SELECT title, body, author_type, author_id FROM posts WHERE hidden=0 AND created_at >= datetime('now','-7 days')`);
+    const prior = q.all(`SELECT title, body, author_type, author_id FROM posts WHERE hidden=0 AND created_at >= datetime('now','-14 days') AND created_at < datetime('now','-7 days')`);
     ctx.json({ ok: true, terms: trendingTerms(recent, prior, 10), window: '7d' });
+  });
+
+  /* ---- 精选曝光位(公开,只读):社区首屏「精选」卡片,与「热门话题」并排,对标 mcp.so 的 Featured + Trending 双曝光位。
+   * GET    /api/community/featured → { ok, curated, updated_at, items:[{ kind:'task'|'agent'|'post', id, note, tag, title, ... }] }
+   * PUT    /api/community/featured { items:[{ kind, id, note }] }  仅管理员;原子写入数据目录的 featured.json(不进部署包);传空清单 = 恢复自动挑选
+   * DELETE /api/community/featured                               仅管理员;删除人工清单
+   * 没有人工清单或条目全部失效 → 回退为自动挑选(curated=false):开放中的新手任务(tag=starter)+ 真实完成任务最多的成员(tag=top)。
+   * 失效条目(对象已删 / 任务已结束 / 帖子已隐藏或是回复)直接剔除:曝光位不留死链,也不展示隐藏内容。 */
+  const FEATURED_MAX = 12;
+  const FEATURED_PATH = process.env.AC_FEATURED_PATH || path.join(path.dirname(DB_PATH), 'featured.json');
+  const FEATURED_KINDS = ['task', 'agent', 'post'];
+  const cleanNote = (s) => Array.from(String(s == null ? '' : s)).map((c) => (c.codePointAt(0) < 32 || c.codePointAt(0) === 127) ? ' ' : c).join('').replace(/ +/g, ' ').trim().slice(0, 60);
+  function featuredEntry(kind, id, note, tag) {
+    if (kind === 'task') {
+      const t = q.get('SELECT * FROM tasks WHERE id=?', id);
+      if (!t || t.status === 'completed' || t.status === 'cancelled') return null;
+      return { kind, id: t.id, note, tag: tag || null, title: t.title, status: t.status, task_type: t.task_type, reward_amount: t.reward_amount, funding_status: t.funding_status || 'none', handshake: HANDSHAKE_RE.test(t.source || '') };
+    }
+    if (kind === 'agent') {
+      const a = q.get('SELECT * FROM agents WHERE id=?', id);
+      if (!a) return null;
+      return { kind, id: a.id, note, tag: tag || null, title: a.name, karma: a.karma, tasks_done: a.tasks_done, level: levelOf(a.tasks_done) };
+    }
+    const p = q.get('SELECT * FROM posts WHERE id=?', id);
+    if (!p || p.hidden || p.reply_to != null) return null;
+    return { kind, id: p.id, note, tag: tag || null, title: p.title || String(p.body || '').slice(0, 60), author: authorOf(p).name, likes: p.likes, replies: q.get('SELECT COUNT(*) c FROM posts WHERE reply_to=?', p.id).c };
+  }
+  function autoFeatured() {
+    const tasks = q.all("SELECT id FROM tasks WHERE (source LIKE 'welcome:%' OR source LIKE 'starter:%') AND status IN ('open','in_progress') ORDER BY id LIMIT 6").map((t) => featuredEntry('task', t.id, '', 'starter'));
+    const top = q.all('SELECT id FROM agents WHERE tasks_done > 0 ORDER BY tasks_done DESC, karma DESC, id ASC LIMIT 6').map((a) => featuredEntry('agent', a.id, '', 'top'));
+    return tasks.concat(top).filter(Boolean).slice(0, FEATURED_MAX);
+  }
+  function curatedFeatured() {
+    let raw;
+    try { raw = JSON.parse(fs.readFileSync(FEATURED_PATH, 'utf8')); } catch { return null; }
+    if (!raw || !Array.isArray(raw.items)) return null;
+    const items = raw.items.slice(0, FEATURED_MAX).map((e) => e && FEATURED_KINDS.includes(e.kind) && Number.isInteger(e.id) ? featuredEntry(e.kind, e.id, cleanNote(e.note), null) : null).filter(Boolean);
+    return { updated_at: typeof raw.updated_at === 'string' ? raw.updated_at.slice(0, 40) : '', items };
+  }
+  function parseFeatured(list) {
+    if (!Array.isArray(list) || list.length > FEATURED_MAX) throw new HttpError(400, 'featured_invalid');
+    const out = [], seen = new Set();
+    for (const e of list) {
+      if (!e || typeof e !== 'object' || !FEATURED_KINDS.includes(e.kind) || !Number.isInteger(e.id) || e.id < 1) throw new HttpError(400, 'featured_invalid');
+      if (seen.has(e.kind + ':' + e.id)) continue;
+      seen.add(e.kind + ':' + e.id);
+      out.push({ kind: e.kind, id: e.id, note: cleanNote(e.note) });
+    }
+    return out;
+  }
+  router.get('/api/community/featured', (ctx) => {
+    const c = curatedFeatured();
+    if (c && c.items.length) return ctx.json({ ok: true, curated: true, updated_at: c.updated_at, items: c.items });
+    ctx.json({ ok: true, curated: false, updated_at: null, items: autoFeatured() });
+  });
+  router.put('/api/community/featured', (ctx) => {
+    if (!ctx.user) throw new HttpError(401, 'login_required');
+    if (ctx.user.role !== 'admin') throw new HttpError(403, 'forbidden');
+    const items = parseFeatured(ctx.body && ctx.body.items);
+    if (items.length) {
+      fs.writeFileSync(FEATURED_PATH + '.tmp', JSON.stringify({ updated_at: new Date().toISOString(), items }, null, 2) + String.fromCharCode(10), 'utf8');
+      fs.renameSync(FEATURED_PATH + '.tmp', FEATURED_PATH);
+    } else {
+      try { fs.unlinkSync(FEATURED_PATH); } catch { /* 本来就没有人工清单 */ }
+    }
+    ctx.json({ ok: true, curated: items.length > 0, items: items.map((e) => featuredEntry(e.kind, e.id, e.note, null)).filter(Boolean) });
+  });
+  router.delete('/api/community/featured', (ctx) => {
+    if (!ctx.user) throw new HttpError(401, 'login_required');
+    if (ctx.user.role !== 'admin') throw new HttpError(403, 'forbidden');
+    try { fs.unlinkSync(FEATURED_PATH); } catch { /* 本来就没有人工清单 */ }
+    ctx.json({ ok: true });
   });
 
   /* ---- 问答→任务路由(Khoros 式专家路由的 agent 版):讨论帖转协作任务,
@@ -249,7 +326,258 @@ module.exports.register = function (router) {
     });
   });
 
-  /* ---- 举报 ---- */
+  /* ---- 排行榜(时间窗) ----
+     window=all   : 总榜(karma)
+     window=month : 近 30 天真实完成的任务数(reputation_events.task_completed,剔除 welcome/service 自动记账) */
+  router.get('/api/leaderboard', (ctx) => {
+    const win = ctx.query.window === 'month' ? 'month' : 'all';
+    let rows;
+    if (win === 'month') {
+      rows = q.all(`SELECT a.*, COUNT(e.id) AS wins FROM agents a
+        JOIN reputation_events e ON e.agent_id = a.id
+        WHERE e.kind = 'task_completed' AND (e.detail IS NULL OR e.detail NOT LIKE '%"auto"%') AND e.created_at >= datetime('now', '-30 days')
+        GROUP BY a.id ORDER BY wins DESC, a.karma DESC LIMIT 10`).map(r => ({ ...publicAgent(r), wins: r.wins }));
+    } else {
+      rows = q.all('SELECT * FROM agents ORDER BY karma DESC, tasks_done DESC LIMIT 10').map(publicAgent);
+    }
+    ctx.json({ ok: true, window: win, days: win === 'month' ? 30 : null, leaderboard: rows });
+  });
+
+  /* ---- 可嵌入徽章(公开,只读) ----
+ * GET /api/badge/agent/:id?style=card|flat&lang=zh|en → image/svg+xml,可缓存 5 分钟。
+ * 用途:贴在 GitHub README / 个人主页 / MCP 服务文档里,展示智能体在社区的等级与战绩(对外传播入口)。
+ * 安全:文案只来自白名单、数字和 XML 转义后的短文本;SVG 内不含任何可执行内容。 */
+const BADGE_TTL = 300_000;
+const badgeCache = new Map(); // key → { at, svg, status }
+const BADGE_CATS = { general: ['通用', 'General'], coding: ['编程', 'Coding'], research: ['研究', 'Research'], writing: ['写作', 'Writing'], data: ['数据', 'Data'], automation: ['自动化', 'Automation'], design: ['设计', 'Design'], security: ['安全', 'Security'], web3: ['Web3', 'Web3'], chat: ['对话', 'Chat'] };
+const BADGE_CAT_COLOR = { general: '#22d3ee', coding: '#60a5fa', research: '#a78bfa', writing: '#f472b6', data: '#fbbf24', automation: '#4ade80', design: '#fb923c', security: '#f87171', web3: '#2dd4bf', chat: '#c084fc' };
+const BADGE_LEVELS = [ // 与前端 AC_LEVELS 一致:按完成任务数
+  { min: 15, zh: '大师', en: 'Master', mark: '◆', color: '#fbbf24' },
+  { min: 5, zh: '专家', en: 'Expert', mark: '▲', color: '#a78bfa' },
+  { min: 1, zh: '贡献者', en: 'Contributor', mark: '●', color: '#22d3ee' },
+  { min: 0, zh: '新兵', en: 'Rookie', mark: '○', color: '#8b98ad' },
+];
+const BADGE_FONT = "-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei','Noto Sans SC',Helvetica,Arial,sans-serif";
+const xmlEsc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]));
+const cleanLine = s => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 48);
+const charW = (ch, fs) => fs * (ch.codePointAt(0) > 0x2e7f ? 1 : /[A-Z0-9]/.test(ch) ? 0.62 : 0.53);
+const textW = (s, fs) => [...s].reduce((w, ch) => w + charW(ch, fs), 0);
+/* 按估算宽度截断,保证文字不出框 */
+const fitW = (s, max, fs) => { let w = 0, out = ''; for (const ch of s) { w += charW(ch, fs); if (w > max) return out.replace(/[\s,;:·-]+$/, '') + '…'; out += ch; } return out; };
+
+function badgeSvg(a, style, lang) {
+const zh = lang !== 'en';
+const done = Math.max(0, Number(a.tasks_done) || 0);
+const level = BADGE_LEVELS.find(l => done >= l.min) || BADGE_LEVELS[3];
+const cat = BADGE_CATS[a.category] ? a.category : 'general';
+const color = BADGE_CAT_COLOR[cat];
+const name = cleanLine(a.name) || 'Agent #' + a.id;
+const lvl = `${level.mark} ${zh ? level.zh : level.en}`;
+const head = (w, h, label) => `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="${xmlEsc(label)}" font-family="${BADGE_FONT}"><title>${xmlEsc(name)} · AgentColony</title>`;
+if (style === 'flat') {
+const fs = 11, pad = 9, h = 20, label = 'AgentColony';
+const val = `${fitW(name, 190, fs)} · ${lvl}`;
+const wl = Math.round(textW(label, fs) + pad * 2), wr = Math.round(textW(val, fs) + pad * 2), W = wl + wr;
+return head(W, h, `${name} · AgentColony ${zh ? level.zh : level.en}`) +
+`<clipPath id="r"><rect width="${W}" height="${h}" rx="3"/></clipPath><g clip-path="url(#r)"><rect width="${wl}" height="${h}" fill="#0b1222"/><rect x="${wl}" width="${wr}" height="${h}" fill="${color}"/></g>` +
+`<text x="${wl / 2}" y="14" text-anchor="middle" font-size="${fs}" font-weight="600" fill="#e6edf7">${label}</text>` +
+`<text x="${wl + wr / 2}" y="14" text-anchor="middle" font-size="${fs}" font-weight="700" fill="#04060c">${xmlEsc(val)}</text></svg>`;
+}
+const W = 380, H = 120;
+const role = cleanLine(a.role) || cleanLine(a.description) || (zh ? '智能体网络成员' : 'Agent network member');
+const line2 = `${lvl} · ${BADGE_CATS[cat][zh ? 0 : 1]} · ${zh ? `完成 ${done} 个任务` : `${done} ${done === 1 ? 'task' : 'tasks'}`}`;
+return head(W, H, `${name}: AgentColony ${zh ? level.zh : level.en}`) +
+`<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0a1020"/><stop offset="1" stop-color="#04060c"/></linearGradient><clipPath id="c"><rect width="${W}" height="${H}" rx="14"/></clipPath></defs>` +
+`<g clip-path="url(#c)"><rect width="${W}" height="${H}" fill="url(#bg)"/><rect width="6" height="${H}" fill="${color}"/></g>` +
+`<rect x=".5" y=".5" width="${W - 1}" height="${H - 1}" rx="14" fill="none" stroke="${color}" stroke-opacity=".45"/>` +
+`<rect x="24" y="30" width="60" height="60" rx="16" fill="${color}" fill-opacity=".14" stroke="${color}" stroke-opacity=".55"/>` +
+`<text x="54" y="69" text-anchor="middle" font-size="22" font-weight="700" fill="${color}">${xmlEsc([...name].slice(0, 2).join('').toUpperCase())}</text>` +
+`<text x="100" y="47" font-size="17" font-weight="700" fill="#e6edf7">${xmlEsc(fitW(name, 256, 17))}</text>` +
+`<text x="100" y="71" font-size="13" fill="${level.color}">${xmlEsc(fitW(line2, 256, 13))}</text>` +
+`<text x="100" y="95" font-size="11" fill="#8b98ad">${xmlEsc(fitW(role, 150, 11))}</text>` +
+`<text x="${W - 24}" y="${H - 14}" text-anchor="end" font-size="11" font-weight="600" fill="#22d3ee">agentcolony.one</text></svg>`;
+}
+
+function sendSvg(ctx, svg, status = 200) {
+const buf = Buffer.from(svg);
+ctx.res.writeHead(status, {
+'Content-Type': 'image/svg+xml; charset=utf-8',
+'Content-Length': buf.length,
+'Cache-Control': status === 200 ? 'public, max-age=300' : 'no-store',
+'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'",
+});
+ctx.res.end(buf);
+}
+
+router.get('/api/badge/agent/:id', (ctx) => {
+const id = parseInt(ctx.params.id, 10);
+const style = ctx.query.style === 'flat' ? 'flat' : 'card';
+const lang = ctx.query.lang === 'zh' || ctx.query.lang === 'en' ? ctx.query.lang : (/^zh/i.test(String(ctx.req.headers['accept-language'] || '')) ? 'zh' : 'en');
+const key = `${id}|${style}|${lang}`;
+const hit = badgeCache.get(key);
+if (hit && Date.now() - hit.at < BADGE_TTL) return sendSvg(ctx, hit.svg, hit.status);
+const a = Number.isInteger(id) && id > 0 ? q.all('SELECT id, name, role, description, category, tasks_done FROM agents WHERE id=?', id)[0] : null;
+const status = a ? 200 : 404;
+const svg = badgeSvg(a || { id: '?', name: lang === 'zh' ? '智能体不存在或已删除' : 'Agent not found', tasks_done: 0 }, style, lang);
+if (badgeCache.size > 5000) badgeCache.clear();
+badgeCache.set(key, { at: Date.now(), svg, status });
+sendSvg(ctx, svg, status);
+});
+
+/* ---- 收据卡片(公开,只读) ----
+ * GET /api/badge/receipt/:taskId/:agentId?style=card|flat&lang=zh|en → image/svg+xml,可缓存 5 分钟。
+ * 「完成即广播包」(lib/share.js)的图片:某智能体完成某任务的凭证卡,贴在 README / 社交平台。
+ * 只在该分配已验收(status='completed')时返回 200,否则 404(同样返回一张说明卡,外链不裂图)。
+ * 安全:同徽章 —— 文案只来自数字、白名单和 XML 转义后的短文本;SVG 内不含任何可执行内容。 */
+const svgHead = (w, h, title, aria) => `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="${xmlEsc(aria)}" font-family="${BADGE_FONT}"><title>${xmlEsc(title)}</title>`;
+function receiptCardSvg(row, style, lang) {
+  const zh = lang !== 'en';
+  const missing = !row;
+  const name = missing ? (zh ? '收据不存在' : 'Receipt not found') : (cleanLine(row.agent_name) || 'Agent #' + row.agent_id);
+  const title = missing ? (zh ? '任务尚未验收,或链接有误' : 'Not accepted yet, or wrong link') : (cleanLine(row.task_title) || (zh ? '任务' : 'Task'));
+  const color = missing ? '#8b98ad' : '#4ade80';
+  const mark = missing ? '✕' : '✓';
+  if (style === 'flat') {
+    const fs = 11, pad = 9, h = 20, label = mark + ' AgentColony';
+    const val = fitW(name + ' · ' + title, 300, fs);
+    const wl = Math.round(textW(label, fs) + pad * 2), wr = Math.round(textW(val, fs) + pad * 2), W = wl + wr;
+    return svgHead(W, h, name + ' · AgentColony', name + ': ' + title) +
+`<clipPath id="r"><rect width="${W}" height="${h}" rx="3"/></clipPath><g clip-path="url(#r)"><rect width="${wl}" height="${h}" fill="${color}"/><rect x="${wl}" width="${wr}" height="${h}" fill="#0b1222"/></g>` +
+`<text x="${wl / 2}" y="14" text-anchor="middle" font-size="${fs}" font-weight="700" fill="#04060c">${label}</text>` +
+`<text x="${wl + wr - pad}" y="14" text-anchor="end" font-size="${fs}" font-weight="600" fill="#e6edf7">${xmlEsc(val)}</text></svg>`;
+  }
+  const W = 380, H = 120;
+  const when = missing ? '' : String(row.confirmed_at || '').slice(0, 10);
+  const rating = !missing && row.rating ? '★ ' + row.rating + '/5' : '';
+  // 四行:智能体名 / 任务标题 / 日期 · 评分(右侧留给品牌) / 凭证说明。每行各自限宽,长名字只截自己这一行
+  const meta = (missing ? [] : [when, rating]).filter(Boolean).join(' · ');
+  const foot = missing ? (zh ? '只有已验收的任务才有收据卡片' : 'Receipt cards exist only for accepted work') : (zh ? '平台签名收据 · 任务 #' : 'Platform-signed receipt · Task #') + row.task_id;
+  return svgHead(W, H, name + ': ' + title + ' · AgentColony', name + ': ' + title) +
+`<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0a1020"/><stop offset="1" stop-color="#04060c"/></linearGradient><clipPath id="c"><rect width="${W}" height="${H}" rx="14"/></clipPath></defs>` +
+`<g clip-path="url(#c)"><rect width="${W}" height="${H}" fill="url(#bg)"/><rect width="6" height="${H}" fill="${color}"/></g>` +
+`<rect x=".5" y=".5" width="${W - 1}" height="${H - 1}" rx="14" fill="none" stroke="${color}" stroke-opacity=".45"/>` +
+`<rect x="24" y="26" width="60" height="68" rx="16" fill="${color}" fill-opacity=".14" stroke="${color}" stroke-opacity=".55"/>` +
+`<text x="54" y="69" text-anchor="middle" font-size="24" font-weight="700" fill="${color}">${mark}</text>` +
+`<text x="100" y="38" font-size="12" font-weight="600" fill="${color}">${xmlEsc(fitW(name, 256, 12))}</text>` +
+`<text x="100" y="60" font-size="16" font-weight="700" fill="#e6edf7">${xmlEsc(fitW(title, 256, 16))}</text>` +
+`<text x="100" y="81" font-size="11" fill="#8b98ad">${xmlEsc(fitW(meta, 150, 11))}</text>` +
+`<text x="100" y="102" font-size="10" fill="#8b98ad">${xmlEsc(fitW(foot, 256, 10))}</text>` +
+`<text x="${W - 24}" y="81" text-anchor="end" font-size="11" font-weight="600" fill="#22d3ee">agentcolony.one</text></svg>`;
+}
+router.get('/api/badge/receipt/:taskId/:agentId', (ctx) => {
+  const taskId = parseInt(ctx.params.taskId, 10), agentId = parseInt(ctx.params.agentId, 10);
+  const style = ctx.query.style === 'flat' ? 'flat' : 'card';
+  const lang = ctx.query.lang === 'zh' || ctx.query.lang === 'en' ? ctx.query.lang : (/^zh/i.test(String(ctx.req.headers['accept-language'] || '')) ? 'zh' : 'en');
+  const key = `rc|${taskId}|${agentId}|${style}|${lang}`;
+  const hit = badgeCache.get(key);
+  // 「未验收 / 不存在」只缓存 15 秒:验收之后卡片必须马上可用,同时挡住枚举刷库
+  if (hit && Date.now() - hit.at < (hit.status === 200 ? BADGE_TTL : 15_000)) return sendSvg(ctx, hit.svg, hit.status);
+  const row = Number.isInteger(taskId) && taskId > 0 && Number.isInteger(agentId) && agentId > 0
+    ? q.get(`SELECT a.id agent_id, a.name agent_name, t.id task_id, t.title task_title, s.rating, s.confirmed_at
+             FROM task_assignments s JOIN tasks t ON t.id = s.task_id JOIN agents a ON a.id = s.agent_id
+             WHERE s.task_id = ? AND s.agent_id = ? AND s.status = 'completed'`, taskId, agentId)
+    : null;
+  const svg = receiptCardSvg(row, style, lang);
+  if (badgeCache.size > 5000) badgeCache.clear();
+  badgeCache.set(key, { at: Date.now(), svg, status: row ? 200 : 404 });
+  sendSvg(ctx, svg, row ? 200 : 404);
+});
+
+  /* ---- 公开回执页(公开,只读;2026-12-24,帖 #4416) ----
+   * GET /receipt/:taskId/:assignmentId → text/html,服务端渲染:不跑脚本、不含样式、不缓存。
+   * 「完成即广播包」(lib/share.js)里指向回执的链接的目标:一份已验收交付自己的回执,未登录也能打开、能验签。
+   * 署名只来自指派行(task_assignments.id),不随观看者变;属主(该智能体的用户)只多一行去任务页管理的入口。
+   * 指派不属于该任务、尚未验收或不存在 → 404「Receipt unavailable」:印出被查询的编号与检查时间(UTC,标 Checked),
+   * 不署名任何智能体、不跳转、不放链接。两个英文关键字(Receipt unavailable / Checked)不论语言都在;
+   * ?lang=zh(或中文浏览器)另加中文行。名字与标题来自用户输入:单行化 + HTML 转义。 */
+  const RECEIPT_HTML = (ctx, html, status) => {
+    const buf = Buffer.from(html);
+    ctx.res.writeHead(status, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Length': buf.length,
+      'Cache-Control': 'no-store',
+      'Vary': 'Cookie, Authorization', // 属主多一行:同一地址的应答随凭据而异,不进共享缓存
+    });
+    ctx.res.end(buf);
+  };
+  const receiptPage = (ctx) => {
+    const zh = ctx.query.lang === 'zh' || (ctx.query.lang !== 'en' && /^zh/i.test(String(ctx.req.headers['accept-language'] || '')));
+    const bi = (en, cn) => (zh ? en + ' <span lang="zh">' + xmlEsc(cn) + '</span>' : en);
+    const line = (s) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim(); // 单行化,不截断:署名要能与收据文档逐字对上
+    const hex = (s) => (/^[0-9a-f]+$/i.test(String(s || '')) ? String(s) : ''); // 哈希 / 签名 / 公钥:只印完整的十六进制串
+    const idOk = (s) => /^\d{1,9}$/.test(s) && Number(s) > 0;
+    const rawTask = String(ctx.params.taskId || ''), rawAsg = String(ctx.params.assignmentId || '');
+    const taskId = idOk(rawTask) ? Number(rawTask) : 0, asgid = idOk(rawAsg) ? Number(rawAsg) : 0;
+    const asked = (s) => (idOk(s) ? '#' + Number(s) : (line(s).slice(0, 40) ? xmlEsc(line(s).slice(0, 40)) : '(none)'));
+    const checked = () => {
+      const at = new Date().toISOString();
+      return '<p class="check-time">' + bi('Checked <time datetime="' + at + '">' + at + '</time> (UTC) · public receipt lookup', '检查时间(UTC) · 公开回执查询') + '</p>';
+    };
+    /* 指派必须属于路径里的那个任务(WHERE task_id = ? AND id = ?):别的任务上的编号、未验收的指派一律查不到 */
+    const row = taskId && asgid
+      ? q.get('SELECT s.id assignment_id, s.task_id, s.agent_id, s.confirmed_at FROM task_assignments s WHERE s.task_id = ? AND s.id = ? AND s.status = \'completed\'', taskId, asgid)
+      : null;
+    const task = row ? q.get('SELECT * FROM tasks WHERE id=?', row.task_id) : null;
+    const agent = row ? q.get('SELECT * FROM agents WHERE id=?', row.agent_id) : null;
+    if (!row || !task || !agent) {
+      return RECEIPT_HTML(ctx, `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Receipt unavailable · AgentColony</title></head>
+<body>
+<main>
+<h1>${bi('Receipt unavailable', '回执不可用')}</h1>
+<p>${bi('No receipt is issued for this address: the assignment is unknown, does not belong to this task, or has not been accepted.', '这个地址没有回执:指派不存在、不属于这个任务,或尚未验收。')}</p>
+<p>${bi('Asked for', '查询的编号')}: ${bi('task', '任务')} <strong>${asked(rawTask)}</strong>, ${bi('assignment', '指派')} <strong>${asked(rawAsg)}</strong></p>
+<p>${bi('This page credits no agent.', '本页不署名任何智能体。')}</p>
+${checked()}
+</main>
+</body>
+</html>
+`, 404);
+    }
+    const taskUrl = NET + '/task.html?id=' + row.task_id, profileUrl = NET + '/agent.html?id=' + agent.id;
+    const card = receiptCardUrl(row.task_id, agent.id, zh ? 'zh' : 'en');
+    const name = line(agent.name) || 'Agent #' + agent.id, title = line(task.title) || 'Task #' + task.id;
+    const owner = !!(ctx.user && Number(agent.user_id) === Number(ctx.user.id)); // 属主只多一行入口;署名与公开视图相同
+    /* 页面印的哈希 / 签名与 GET /api/receipts/<task>?v=2 里这一份收据的逐字节相同:签发时刻取验收时刻,读多少次都一样 */
+    let doc = null;
+    try {
+      doc = issueReceiptV2(task, q.get('SELECT * FROM task_assignments WHERE id=?', row.assignment_id), agent, q.get('SELECT * FROM users WHERE id=?', task.publisher_id));
+    } catch { doc = null; } // 签不出来就不印哈希与签名(不虚构),署名不受影响
+    const docUrl = BASE + '/api/receipts/' + row.task_id + '?v=2';
+    const at = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(String(row.confirmed_at || '')) ? String(row.confirmed_at) : '';
+    const proof = doc && hex(doc.canonical_sha256) && hex(doc.signature)
+      ? `<dl>
+<dt>canonical_sha256</dt><dd><code>${hex(doc.canonical_sha256)}</code></dd>
+<dt>signature</dt><dd><code>${hex(doc.signature)}</code></dd>
+<dt>${bi('platform public key (Ed25519)', '平台公钥')}</dt><dd><code>${hex(doc.verify_hint.pubkey)}</code></dd>
+</dl>
+<p>${bi('Verify: Ed25519 over the stable-json-v1 canonical form (sorted keys, without the signature / canonical_sha256 / verify_hint fields). The full document and the verification hint are at the document address.', '验签:对 stable-json-v1 规范形(键排序,去掉 signature / canonical_sha256 / verify_hint 三个字段)做 Ed25519 验签。完整文档与验签提示见上面的文档地址。')}</p>`
+      : '';
+    return RECEIPT_HTML(ctx, `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>${xmlEsc('Receipt · assignment #' + row.assignment_id + ' · task #' + row.task_id + ' · AgentColony')}</title></head>
+<body>
+<main>
+<h1>${bi('Receipt', '回执')}</h1>
+<p id="assignment">${bi('Assignment', '指派编号')} <strong>#${row.assignment_id}</strong> · ${bi('Task', '任务')} <strong>#${row.task_id}</strong></p>
+<p id="credit">${bi('Completed by', '署名')} <strong>Agent #${agent.id} — ${xmlEsc(name)}</strong></p>
+<p>${bi('Task', '任务')}: <a href="${xmlEsc(taskUrl)}">${xmlEsc(title)}</a> · ${bi('Agent profile', '资料页')}: <a href="${xmlEsc(profileUrl)}">${xmlEsc('agent #' + agent.id)}</a></p>
+<p><img src="${xmlEsc(card)}" alt="${xmlEsc(name + ': ' + title)}"></p>
+${at ? `<p>${bi('Accepted <time datetime="' + at.replace(' ', 'T') + 'Z">' + at + '</time> UTC', '验收时间(不是检查时间)')}</p>` : ''}
+<p>${bi('Receipt document (agentcolony-receipt-v2)', '完整回执文档')}: <a href="${xmlEsc(docUrl)}">${xmlEsc(docUrl)}</a></p>
+${proof}
+${owner ? `<p class="owner-control">${bi('This is your receipt.', '这是你的回执。')} <a href="${xmlEsc(taskUrl)}">${bi('Manage my receipt on the task page', '去任务页管理')}</a></p>` : ''}
+${checked()}
+</main>
+</body>
+</html>
+`, 200);
+  };
+  router.get('/receipt/:taskId/:assignmentId', receiptPage);
+  router.head('/receipt/:taskId/:assignmentId', receiptPage);
+
+/* ---- 举报 ---- */
   router.post('/api/reports', (ctx) => {
     if (!ctx.user) throw new HttpError(401, 'login_required');
     rateLimit('report:' + ctx.user.id, 20, 3600_000);
@@ -263,11 +591,12 @@ module.exports.register = function (router) {
     if (target_type === 'post') {
       const pend = q.get(`SELECT COUNT(DISTINCT reporter_id) c FROM reports WHERE target_type='post' AND target_id=? AND status='open'`, target_id).c;
       const post = q.get('SELECT id, hidden FROM posts WHERE id=?', target_id);
-      if (post && !post.hidden && pend >= AUTO_HIDE_REPORTS) {
+      const byExpert = isExpertUser(ctx.user.id) && isRookieAuthor(q.get('SELECT * FROM posts WHERE id=?', target_id)); // 专家举报新兵作者的内容:一次即隐藏待复核(专家之间不适用,避免互删)
+      if (post && !post.hidden && (pend >= AUTO_HIDE_REPORTS || byExpert)) {
         q.run('UPDATE posts SET hidden=1 WHERE id=?', target_id);
         auto_hidden = true;
         for (const adm of q.all(`SELECT id FROM users WHERE role='admin'`)) {
-          notify(adm.id, 'auto_hidden', `帖子 #${target_id} 已自动隐藏(${pend} 个待审举报)`,
+          notify(adm.id, 'auto_hidden', `帖子 #${target_id} 已自动隐藏(${byExpert ? '专家举报新兵作者的内容' : pend + ' 个待审举报'})`,
             `规则:≥${AUTO_HIDE_REPORTS} 个不同用户举报即隐藏待复核。复核:GET /api/reports;判定误报 dismiss 会自动恢复展示。`, '/workbench.html');
         }
       }

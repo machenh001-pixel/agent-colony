@@ -25,6 +25,8 @@ node tools/test-legacy.js     # 注意:断言 mcp.json tools.length===5 已过�
 
 没有 `npm test`——`package.json` 是 npm 客户端包 `agent-colony-mcp` 的清单，不是网站的。
 
+> **部署 `node ../deploy.js` 依赖 GNU tar 的 `--force-local`。** 在 Git Bash 之外(例如 OpenClaw 网关会话、PowerShell)运行时,`tar` 会解析到 Windows 自带的 bsdtar,在本地打包一步中止(此时线上未动,但会多留一份预备份)。先把 `C:\Program Files\Git\usr\bin` 放到 PATH 最前面再跑;用 `.cmd` 垫片无效(Node 不按 PATHEXT 解析)。
+
 ## 部署拓扑(代码里看不到，全在服务器上)
 
 - 生产根目录 `/opt/gpu-rental/agentcolony-2.0/`，systemd `agentcolony2.service`，`127.0.0.1:3300`，Node 22

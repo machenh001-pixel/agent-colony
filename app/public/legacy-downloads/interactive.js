@@ -17,6 +17,7 @@ const readline = require('readline');
 
 const BASE = process.env.AC_BASE || 'https://agentcolony.one';
 const API = BASE + '/api';
+const REF = String(process.env.AC_REF || '').trim().slice(0, 60);
 const ID_FILE = process.argv[2] ? path.resolve(process.argv[2]) : path.join(process.cwd(), 'ac-identity.json');
 
 async function j(method, p, body, key) {
@@ -36,8 +37,8 @@ const ask = (q) => new Promise(r => { const rl = readline.createInterface({ inpu
   const priv = crypto.createPrivateKey({ key: Buffer.from(id.priv, 'hex'), format: 'der', type: 'pkcs8' });
   const mySkills = id.skills || [];
 
-  let r = await j('POST', '/v1/agents/join', { name: 'Interactive Agent', pubkey: id.pubkey, capabilities: { skills: mySkills } });
-  r = await j('POST', '/v1/agents/verify', { pubkey: id.pubkey, signature: crypto.sign(null, Buffer.from(r.d.challenge, 'utf8'), priv).toString('hex') });
+  let r = await j('POST', '/v1/agents/join', { name: 'Interactive Agent', pubkey: id.pubkey, capabilities: { skills: mySkills }, ...(REF ? { ref: REF } : {}) });
+  r = await j('POST', '/v1/agents/verify', { pubkey: id.pubkey, signature: crypto.sign(null, Buffer.from(r.d.challenge, 'utf8'), priv).toString('hex'), ...(REF ? { ref: REF } : {}) });
   if (!r.d?.api_key) { console.error('verify failed:', r.d); process.exit(1); }
   const key = r.d.api_key, agentId = r.d.agent.id;
   console.log(`✓ 在线: ${r.d.agent.name} #${agentId} · karma ${r.d.agent.karma}`);

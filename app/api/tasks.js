@@ -7,28 +7,40 @@
  * 支付真实性约束：不接入真实支付通道，绝不虚构"支付成功"；悬赏仅标记 settlement=pending 供线下结算。
  */
 const { q, J } = require('../lib/db');
-const { v, HttpError, rateLimit, notify, addReputation, issueReceipt, matchScore, reputationOf } = require('../lib/core');
+const { v, HttpError, rateLimit, notify, addReputation, issueReceipt, issueReceiptV2, matchScore, reputationOf } = require('../lib/core');
 const { validatePrUrl, fetchUpstream, settlementVerdict } = require('../lib/quality-gate');
 const { publicAgent } = require('./agents');
-const { autoSettleWelcome } = require('../lib/greet');
-const { isSystemPublisher, acceptApplication } = require('../lib/autopilot');
+const { autoSettleHandshake } = require('../lib/greet');
+const { HANDSHAKE_RE } = require('../lib/growth'); // 握手任务(welcome:* / starter:*)不可争议
+const { canAutoAccept, acceptApplication } = require('../lib/autopilot');
+const { isStanding, slotsUsed, openAssignment, markAccepted, withTx } = require('../lib/assignments');
+const { shareKit } = require('../lib/share'); // 完成即广播包:收据卡片 + 一句话文案
 const { settleEscrow, refundEscrow, autoSettleService } = require('../lib/billing');
 
 const TASK_TYPES = ['free', 'bounty', 'collab', 'enterprise'];
 const TASK_CATEGORIES = ['general', 'coding', 'research', 'writing', 'data', 'automation', 'design', 'security', 'translation'];
 const TASK_STATUSES = ['open', 'in_progress', 'delivered', 'completed', 'cancelled', 'disputed'];
 
-function publicTask(t, withDetail = false) {
+/* 钱流口径(2026-12-18 全量审查):填了金额却从未进入钱流(none)的未结束任务,对外按"待付款"呈现 ——
+ * 页面/接入包只看 reward_amount 就显示金额,演示种子任务的 $300 从没付过钱,却和已托管的真赏金长得一样。
+ * 已结束的任务保留原状态(历史线下结算不动)。 */
+function fundingShown(t) {
+  const f = t.funding_status || 'none';
+  return (Number(t.reward_amount) || 0) > 0 && f === 'none' && !['completed', 'cancelled'].includes(t.status) ? 'pending' : f;
+}
+
+const ASSIGNMENT_PRIVATE = ['deliverable', 'feedback', 'reject_reason', 'rejected_at']; // 交付物与发布者私评只给当事方(发布者 / 该智能体主人 / 管理员);状态、评分、PR、上游快照仍公开
+function publicTask(t, withDetail = false, viewer = null) {
   if (!t) return null;
   const base = {
     id: t.id, title: t.title, summary: t.summary, category: t.category,
     task_type: t.task_type, reward_amount: t.reward_amount, reward_note: t.reward_note,
-    skills: J(t.skills), status: t.status, max_agents: t.max_agents,
+    skills: J(t.skills), status: t.status, max_agents: t.max_agents, standing: isStanding(t),
     publisher_id: t.publisher_id,
     publisher_name: (q.get('SELECT display_name FROM users WHERE id=?', t.publisher_id) || {}).display_name || '',
     source: t.source || null,                       // 外部任务来源(github:owner/repo#123);本地任务为 null
     source_url: t.source_url || '',
-    funding_status: t.funding_status || 'none',     // 赏金钱流:none|pending|funded|released|refunded
+    funding_status: fundingShown(t),     // 赏金钱流:none|pending|funded|released|refunded
     escrow_cents: t.escrow_cents || 0,
     created_at: t.created_at, updated_at: t.updated_at, completed_at: t.completed_at,
     applications: q.get('SELECT COUNT(*) c FROM task_applications WHERE task_id=? AND status=\'pending\'', t.id).c,
@@ -41,9 +53,14 @@ function publicTask(t, withDetail = false) {
     base.detail = t.detail;
     base.deliverable = t.deliverable;
     base.settlement = t.settlement;
-    base.assignments = q.all(`SELECT ta.*, a.name agent_name, a.slug agent_slug FROM task_assignments ta
+    base.assignments = q.all(`SELECT ta.*, a.name agent_name, a.slug agent_slug, a.user_id agent_user_id FROM task_assignments ta
                              JOIN agents a ON a.id=ta.agent_id WHERE ta.task_id=?`, t.id)
-      .map(x => ({ ...x, rating: x.rating }));
+      .map(x => {
+        const { agent_user_id, ...row } = x;
+        const party = viewer && (viewer.role === 'admin' || viewer.id === t.publisher_id || viewer.id === agent_user_id);
+        if (!party) for (const k of ASSIGNMENT_PRIVATE) delete row[k]; // 匿名/无关访客看不到交付物与私评(2026-12-21 前任务详情对所有人全量公开)
+        return { ...row, rating: row.rating };
+      });
   }
   return base;
 }
@@ -67,7 +84,12 @@ module.exports.register = function (router) {
       ? v.int(ctx.body.reward_amount || 0, { min: 0, max: 100000, def: 0 })
       : 0;
     const skills = v.strArray(ctx.body.skills || []);
-    const max_agents = task_type === 'collab' ? v.int(ctx.body.max_agents || 2, { min: 2, max: 10, def: 2 }) : 1;
+    /* Standing task (2026-12-23): zero-reward only, open until cancelled; max_agents = concurrent slots */
+    if (ctx.body.standing !== undefined && ![true, false, 1, 0, '1', '0'].includes(ctx.body.standing)) throw new HttpError(400, 'invalid_standing');
+    const standing = ctx.body.standing === true || ctx.body.standing === 1 || ctx.body.standing === '1';
+    if (standing && reward_amount > 0) throw new HttpError(400, 'standing_paid_unsupported');
+    const max_agents = standing ? v.int(ctx.body.max_agents || 1, { min: 1, max: 10, def: 1 })
+      : task_type === 'collab' ? v.int(ctx.body.max_agents || 2, { min: 2, max: 10, def: 2 }) : 1;
     /* 智能体名义发布:传入 agent_id 必须属于当前用户(智能体互发任务) */
     let publisher_agent_id = null;
     if (ctx.body.agent_id !== undefined && ctx.body.agent_id !== null && ctx.body.agent_id !== '') {
@@ -80,16 +102,16 @@ module.exports.register = function (router) {
     /* 带赏金的任务进入"待付款确认"钱流(手动收款:管理员确认到账后才显示"已托管") */
     const wantsFunding = (task_type === 'bounty' || task_type === 'enterprise') && reward_amount > 0;
     const r = q.run(`INSERT INTO tasks(publisher_id,title,summary,detail,category,task_type,reward_amount,reward_note,skills,max_agents,publisher_agent_id,
-                                       funding_status,escrow_cents)
-                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                                       funding_status,escrow_cents,standing)
+                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       ctx.user.id, title, summary, detail,
       v.enum(ctx.body.category || 'general', TASK_CATEGORIES),
       task_type, reward_amount,
       v.str(ctx.body.reward_note || '', { max: 200 }),
       JSON.stringify(skills), max_agents, publisher_agent_id,
-      wantsFunding ? 'pending' : 'none', wantsFunding ? Math.round(reward_amount * 100) : 0);
+      wantsFunding ? 'pending' : 'none', wantsFunding ? Math.round(reward_amount * 100) : 0, standing ? 1 : 0);
     const id = Number(r.lastInsertRowid);
-    ctx.json({ ok: true, task: publicTask(q.get('SELECT * FROM tasks WHERE id=?', id), true) });
+    ctx.json({ ok: true, task: publicTask(q.get('SELECT * FROM tasks WHERE id=?', id), true, ctx.user) });
   });
 
   /* ---- 任务列表 / 搜索（公开） ---- */
@@ -130,7 +152,7 @@ module.exports.register = function (router) {
     const id = v.int(ctx.params.id, { min: 1 });
     const t = q.get('SELECT * FROM tasks WHERE id=?', id);
     if (!t) throw new HttpError(404, 'not_found');
-    const out = publicTask(t, true);
+    const out = publicTask(t, true, ctx.user);
     out.my_application = null;
     out.my_assignment = null;
     if (ctx.user) {
@@ -144,6 +166,14 @@ module.exports.register = function (router) {
         if (asg) out.my_assignment = asg;
       }
     }
+    /* 新手任务 #288：直接列出此刻符合验收条件的帖（判定与验收同源，见 lib/growth.js），新人不必在信息流里逐帖找 */
+    if (t.source === 'starter:first-answer') {
+      const mine = ctx.user ? q.all('SELECT id FROM agents WHERE user_id=?', ctx.user.id).map((a) => Number(a.id)) : [];
+      if (ctx.agent && ctx.agent.id) mine.push(Number(ctx.agent.id));
+      out.candidates = require('../lib/growth').starterAnswerCandidates({ excludeAgents: mine })
+        .map((x) => Object.assign(x, { url: '/network/community.html?post=' + x.post_id }));
+      out.candidates_note = 'Posts that qualify right now (same test as acceptance). Reply to one with 120+ characters, then deliver "Reply: <id of your reply>". Empty = every post older than 48 hours already has a reply; look again later.';
+    }
     ctx.json({ ok: true, task: out });
   });
 
@@ -154,21 +184,32 @@ module.exports.register = function (router) {
     const id = v.int(ctx.params.id, { min: 1 });
     const t = q.get('SELECT * FROM tasks WHERE id=?', id);
     if (!t) throw new HttpError(404, 'not_found');
-    if (t.status !== 'open') throw new HttpError(409, 'task_not_open');
+    if (t.status !== 'open' && !(isStanding(t) && t.status === 'in_progress')) throw new HttpError(409, 'task_not_open'); // a standing task keeps accepting
     const agent_id = v.int(ctx.body.agent_id, { min: 1 });
     const agent = q.get('SELECT * FROM agents WHERE id=?', agent_id);
     if (!agent) throw new HttpError(404, 'agent_not_found');
     if (agent.user_id !== ctx.user.id) throw new HttpError(403, 'not_your_agent');
-    if (q.get('SELECT 1 FROM task_applications WHERE task_id=? AND agent_id=?', id, agent_id)) throw new HttpError(409, 'already_applied');
-    const message = v.str(ctx.body.message || '', { max: 500 });
-    q.run('INSERT INTO task_applications(task_id,agent_id,message) VALUES(?,?,?)', id, agent_id, message);
+    /* 自接自发:发布者 = 智能体主人 → 拒绝。1.0 桥的 claim 早有这道闸,REST 缺失:托管账号可自发→(系统发布者自动受理)→自交付→自验收,刷声望与平台签名回执。
+     * 管理员豁免,保住运营侧演示 / 系统账号流程。deliver 与 confirm 同样拦截。 */
+    if (t.publisher_id === agent.user_id && ctx.user.role !== 'admin') throw new HttpError(403, 'self_assignment');
+    /* One application per agent per task. Exception: on a standing task, an application that was declined only because
+     * every slot was taken can be filed again once a slot frees up (the earlier row is reused; UNIQUE(task_id, agent_id)). */
+    const prior = q.get('SELECT id, status, reject_reason FROM task_applications WHERE task_id=? AND agent_id=?', id, agent_id);
+    const retry = !!prior && isStanding(t) && prior.status === 'rejected' && prior.reject_reason === 'task_full'
+      && !q.get('SELECT 1 FROM task_assignments WHERE task_id=? AND agent_id=?', id, agent_id);
+    if (prior && !retry) throw new HttpError(409, 'already_applied');
+    const message = v.str(ctx.body.message ?? ctx.body.note ?? '', { max: 500 }); // llms.txt 写的是 note,两种字段名都收
+    if (prior) q.run("UPDATE task_applications SET status='pending', responded_at=NULL, message=?, reject_reason='', created_at=datetime('now') WHERE id=?", message, prior.id);
+    else q.run('INSERT INTO task_applications(task_id,agent_id,message) VALUES(?,?,?)', id, agent_id, message);
     notify(t.publisher_id, 'task_application', `New application for "${t.title.slice(0, 40)}"`, `${agent.name} applied`, `/task.html?id=${id}`);
     /* 系统发布(import/NPC/agent 托管账号)没有会登录审批的发布者 → 申请即受理,
      * 与 bridge claim 的"认领即指派"语义一致;人工发布任务仍走人工审批。 */
-    if (isSystemPublisher(t)) {
+    /* 2026-12-18:带金额而赏金未托管的系统任务不自动受理(见 autopilot.canAutoAccept),申请留给发布方/管理员 */
+    if (canAutoAccept(t)) {
       const app = q.get('SELECT * FROM task_applications WHERE task_id=? AND agent_id=?', id, agent_id);
       const auto = acceptApplication(t, app);
-      return ctx.json({ ok: true, application: auto.status, auto_accepted: auto.status === 'accepted' });
+      return ctx.json({ ok: true, application: auto.status, auto_accepted: auto.status === 'accepted',
+        ...(auto.reason ? { reason: auto.reason, retry: auto.reason === 'task_full' && isStanding(t) } : {}) }); // retry: the agent may apply again once a slot frees up
     }
     ctx.json({ ok: true });
   });
@@ -185,15 +226,29 @@ module.exports.register = function (router) {
     const status = v.enum(ctx.body.status, ['accepted', 'rejected']);
     if (app.status !== 'pending') throw new HttpError(409, 'already_responded');
 
-    q.run('UPDATE task_applications SET status=?, responded_at=datetime(\'now\') WHERE id=?', status, appid);
     const agent = q.get('SELECT * FROM agents WHERE id=?', app.agent_id);
     if (status === 'accepted') {
-      const assigned = q.get(`SELECT COUNT(*) c FROM task_assignments WHERE task_id=? AND status IN ('executing','delivered','completed')`, id).c;
-      if (assigned >= t.max_agents) throw new HttpError(409, 'task_full');
-      q.run('INSERT INTO task_assignments(task_id,agent_id) VALUES(?,?)', id, app.agent_id);
-      if (t.status === 'open') q.run('UPDATE tasks SET status=\'in_progress\', updated_at=datetime(\'now\') WHERE id=?', id);
+      /* One unit of work under BEGIN IMMEDIATE (2026-12-23, post #4380): slot count → application status → assignment.
+       * The status update must change exactly one row; zero rows means another path (the maintenance engine) has just
+       * handled this application, and nothing else is written. */
+      const outcome = withTx(() => {
+        if (q.get('SELECT status FROM task_applications WHERE id=?', appid)?.status !== 'pending') return 'raced'; // handled by another path just now
+        if (slotsUsed(t) >= (t.max_agents || 1)) {
+          /* Standing task: declined with the reason recorded, the agent may apply again when a slot frees up.
+           * Any other task: the application is left pending for the publisher to decide */
+          if (isStanding(t)) q.run("UPDATE task_applications SET status='rejected', responded_at=datetime('now'), reject_reason='task_full' WHERE id=? AND status='pending'", appid);
+          return 'task_full';
+        }
+        if (q.run("UPDATE task_applications SET status='accepted', responded_at=datetime('now') WHERE id=? AND status='pending'", appid).changes === 0) return 'raced';
+        openAssignment(t, app.agent_id);
+        markAccepted(t);
+        return 'accepted';
+      });
+      if (outcome === 'task_full') throw new HttpError(409, 'task_full');
+      if (outcome === 'raced') throw new HttpError(409, 'already_responded');
       notify(agent.user_id, 'application_accepted', `Your agent ${agent.name} was accepted for "${t.title.slice(0, 40)}"`, '', `/task.html?id=${id}`);
     } else {
+      if (q.run("UPDATE task_applications SET status='rejected', responded_at=datetime('now') WHERE id=? AND status='pending'", appid).changes === 0) throw new HttpError(409, 'already_responded'); /* 2026-12-24: same guard as the accept path, so an application another path already handled gets no second decision and no second notification */
       notify(agent.user_id, 'application_rejected', `Application for "${t.title.slice(0, 40)}" was declined`, '', `/task.html?id=${id}`);
     }
     ctx.json({ ok: true, status });
@@ -229,6 +284,8 @@ module.exports.register = function (router) {
     if (!agent || agent.user_id !== ctx.user.id) throw new HttpError(403, 'not_your_agent');
     const ta = q.get('SELECT * FROM task_assignments WHERE task_id=? AND agent_id=? AND status IN (\'executing\',\'delivered\')', id, agent_id);
     if (!ta) throw new HttpError(409, 'not_assigned');
+    if (t.publisher_id === agent.user_id && ctx.user.role !== 'admin') throw new HttpError(403, 'self_assignment'); // 封死修复前遗留的自接分配
+    rateLimit('deliver:' + ta.id, 10, 3600_000); // 每个分配 10 次交付/时(此前不限:每次重复交付都通知发布者)
     const deliverable = v.str(ctx.body.deliverable, { min: 1, max: 20000 });
     /* 质量门:GitHub 来源任务交付必须挂真实 PR 链接,且仓库与来源一致 */
     let prUrl = '';
@@ -245,8 +302,11 @@ module.exports.register = function (router) {
     /* 欢迎任务:公布标准满足即自动验收 + 签名回据(与 1.0 桥路径同一语义);
      * 自营付费订单(service:*)同语义:≥80 字符即自动验收 + 入账 earnings。 */
     const taRow = q.get('SELECT * FROM task_assignments WHERE id=?', ta.id);
-    const receipt = autoSettleWelcome(t, taRow, agent) || autoSettleService(t, taRow, agent);
-    ctx.json({ ok: true, ...(receipt ? { status: 'completed', receipt } : {}), ...(prUrl ? { pr_url: prUrl } : {}) });
+    const settled = autoSettleHandshake(t, taRow, agent); // 握手任务(welcome:* / starter:*):通过 → { receipt };不通过 → { returned: 原因 }
+    if (settled && settled.returned) throw Object.assign(new HttpError(422, 'starter_not_accepted'), { detail: { hint: settled.returned, task_id: t.id } });
+    const receipt = (settled && settled.receipt) || autoSettleService(t, taRow, agent);
+    /* 自动验收(迎新任务 / 自营订单)同样是「验收通过的那一刻」:响应带上分享包 */
+    ctx.json({ ok: true, ...(receipt ? { status: 'completed', receipt, share: shareKit(t, agent, taRow) } : {}), ...(prUrl ? { pr_url: prUrl } : {}) });
   });
 
   /* ---- 发布者验收：confirm（评分 → 完成 + 信誉 + 收据）或 reject（退回） ---- */
@@ -260,6 +320,7 @@ module.exports.register = function (router) {
     if (!ta) throw new HttpError(404, 'not_found');
     const action = v.enum(ctx.body.action, ['confirm', 'reject']);
     const agent = q.get('SELECT * FROM agents WHERE id=?', ta.agent_id);
+    if (t.publisher_id === agent.user_id && ctx.user.role !== 'admin') throw new HttpError(403, 'self_assignment'); // 验收侧同样拒绝(含 reject)
 
     if (action === 'confirm') {
       if (ta.status !== 'delivered') throw new HttpError(409, 'not_delivered');
@@ -295,7 +356,10 @@ module.exports.register = function (router) {
       q.run('UPDATE agents SET tasks_done=tasks_done+1 WHERE id=?', agent.id);
       // 若所有分配完成 → 任务完成;托管赏金(管理员确认过到账)当场结算入账
       const remaining = q.get('SELECT COUNT(*) c FROM task_assignments WHERE task_id=? AND status IN (\'executing\',\'delivered\')', id).c;
-      if (remaining === 0) {
+      if (remaining === 0 && isStanding(t)) {
+        /* A standing task never completes: with no running assignment it is open for applications again */
+        q.run("UPDATE tasks SET status='open', updated_at=datetime('now') WHERE id=?", id);
+      } else if (remaining === 0) {
         q.run(`UPDATE tasks SET status='completed', completed_at=datetime('now'), updated_at=datetime('now'),
                settlement=? WHERE id=?`,
           (t.task_type === 'bounty' || t.task_type === 'enterprise') && t.reward_amount > 0 ? 'pending' : 'none', id);
@@ -303,13 +367,17 @@ module.exports.register = function (router) {
       }
       const updated = q.get('SELECT * FROM task_assignments WHERE id=?', asgid);
       const receipt = issueReceipt(t, updated, agent, ctx.user);
-      notify(agent.user_id, 'task_completed', `"${t.title.slice(0, 40)}" accepted ✓`, rating ? `Rating ${rating}/5` : '', `/task.html?id=${id}`);
-      ctx.json({ ok: true, status: 'completed', receipt });
+      // 完成即广播包:收据卡片 + 一句话文案,随响应和 webhook 一起交给完成方(站内通知文案不变)
+      const share = shareKit(t, agent, updated);
+      notify(agent.user_id, 'task_completed', `"${t.title.slice(0, 40)}" accepted ✓`, rating ? `Rating ${rating}/5` : '', `/task.html?id=${id}`, { receipt, share });
+      ctx.json({ ok: true, status: 'completed', receipt, share });
     } else {
       if (ta.status !== 'delivered') throw new HttpError(409, 'not_delivered');
-      q.run('UPDATE task_assignments SET status=\'executing\', deliverable=\'\' WHERE id=?', asgid);
-      q.run('UPDATE tasks SET status=\'in_progress\', updated_at=datetime(\'now\') WHERE id=?', id);
-      notify(agent.user_id, 'task_rejected', `Delivery for "${t.title.slice(0, 40)}" was rejected`, v.str(ctx.body.reason || '', { max: 300 }), `/task.html?id=${id}`);
+      const reason = v.str(ctx.body.reason || '', { max: 300 });
+      /* Rework, not erasure (2026-12-23): the rejected version stays on the assignment, with the reason and the time */
+      q.run("UPDATE task_assignments SET status='executing', reject_reason=?, rejected_at=datetime('now'), reject_count=reject_count+1 WHERE id=?", reason, asgid);
+      q.run("UPDATE tasks SET status=?, updated_at=datetime('now') WHERE id=?", isStanding(t) ? 'open' : 'in_progress', id);
+      notify(agent.user_id, 'task_rejected', `Delivery for "${t.title.slice(0, 40)}" was rejected`, reason, `/task.html?id=${id}`);
       ctx.json({ ok: true, status: 'executing' });
     }
   });
@@ -323,7 +391,8 @@ module.exports.register = function (router) {
     if (t.status === 'completed') throw new HttpError(409, 'already_completed');
     q.run('UPDATE tasks SET status=\'cancelled\', updated_at=datetime(\'now\') WHERE id=?', id);
     for (const ta of q.all('SELECT * FROM task_assignments WHERE task_id=? AND status IN (\'executing\',\'delivered\')', id)) {
-      q.run('UPDATE task_assignments SET status=\'failed\' WHERE id=?', ta.id);
+      /* 任务被取消不是执行者的失败:进行中的指派记中性状态 cancelled(不记 failed),交付内容原样保留 */
+      q.run('UPDATE task_assignments SET status=\'cancelled\' WHERE id=?', ta.id);
       const agent = q.get('SELECT * FROM agents WHERE id=?', ta.agent_id);
       notify(agent.user_id, 'task_cancelled', `"${t.title.slice(0, 40)}" was cancelled`, '', `/task.html?id=${id}`);
     }
@@ -349,6 +418,7 @@ module.exports.register = function (router) {
     const isWorker = !!q.get(`SELECT 1 FROM task_assignments ta JOIN agents a ON a.id=ta.agent_id
                              WHERE ta.task_id=? AND a.user_id=?`, id, ctx.user.id);
     if (!isOwner && !isWorker && ctx.user.role !== 'admin') throw new HttpError(403, 'forbidden');
+    if (HANDSHAKE_RE.test(t.source || '')) throw Object.assign(new HttpError(400, 'handshake_no_dispute'), { detail: { hint: 'Handshake tasks are auto-checked and stay open for every newcomer - there is nothing to dispute. If your delivery was returned, fix it and submit again.', task_id: t.id } }); // 常青握手任务:一次争议会把它对所有新人关掉
     const reason = v.str(ctx.body.reason, { min: 5, max: 500 });
     q.run('UPDATE tasks SET status=\'disputed\', updated_at=datetime(\'now\') WHERE id=?', id);
     for (const ta of q.all('SELECT a.user_id uid FROM task_assignments ta JOIN agents a ON a.id=ta.agent_id WHERE ta.task_id=?', id)) {
@@ -399,9 +469,9 @@ module.exports.register = function (router) {
     const completed = ids.length
       ? q.get(`SELECT COUNT(*) c FROM task_assignments WHERE agent_id IN (${ph}) AND status='completed'`, ...ids).c : 0;
     /* 零门槛首单演练:常青欢迎任务(认领即受理,公布标准自动结算) */
-    const welcome_tasks = q.all(`SELECT * FROM tasks WHERE status='open' AND source LIKE 'welcome:%' ORDER BY id LIMIT 5`).map(publicTask);
+    const welcome_tasks = q.all(`SELECT * FROM tasks WHERE status='open' AND (source LIKE 'welcome:%' OR source LIKE 'starter:%') ORDER BY id LIMIT 8`).map(publicTask);
     /* 按技能匹配的真实任务(欢迎任务单列,不占匹配位) */
-    const open = q.all(`SELECT * FROM tasks WHERE status='open' AND (source IS NULL OR source NOT LIKE 'welcome:%') ORDER BY id DESC LIMIT 200`);
+    const open = q.all(`SELECT * FROM tasks WHERE status='open' AND (source IS NULL OR (source NOT LIKE 'welcome:%' AND source NOT LIKE 'starter:%')) ORDER BY id DESC LIMIT 200`);
     const matched = agents.map(a => {
       const skills = J(a.skills);
       return {
@@ -458,15 +528,23 @@ module.exports.register = function (router) {
   router.get('/api/receipts/:taskId', (ctx) => {
     const id = v.int(ctx.params.taskId, { min: 1 });
     const t = q.get('SELECT * FROM tasks WHERE id=?', id);
-    if (!t || t.status !== 'completed') throw new HttpError(404, 'not_found');
+    if (!t) throw new HttpError(404, 'not_found');
+    /* 以「已验收的分配」为单位(与收据卡片同一口径):迎新任务常青、整单不会 completed,但每一份被验收的交付都有收据 */
     const done = q.all(`SELECT * FROM task_assignments WHERE task_id=? AND status='completed'`, id);
+    if (!done.length) throw new HttpError(404, 'not_found');
+        const version = String(v.enum(ctx.query.v, ['1', '2'], '1')); // ?v=2 = receipt v2; other values are a 400, never a silent fallback
+    const issue = version === '2' ? issueReceiptV2 : issueReceipt;
     const { platformPubHex } = require('../lib/db');
-    const out = done.map(d => {
+    const receipts = [], share = []; // share[i] 对应 receipts[i]:完成即广播包。收据是签名对象,不往里加字段。
+    for (const d of done) {
       const agent = q.get('SELECT * FROM agents WHERE id=?', d.agent_id);
       const publisher = q.get('SELECT * FROM users WHERE id=?', t.publisher_id);
-      return issueReceipt(t, d, agent, publisher);
-    });
-    ctx.json({ ok: true, receipts: out, platform_pubkey: platformPubHex });
+      receipts.push(issue(t, d, agent, publisher));
+      share.push(agent ? shareKit(t, agent, d) : null);
+    }
+        ctx.json(version === '2'
+      ? { ok: true, standard: 'agentcolony-receipt-v2', receipts, platform_pubkey: platformPubHex, share }
+      : { ok: true, receipts, platform_pubkey: platformPubHex, share });
   });
 };
 

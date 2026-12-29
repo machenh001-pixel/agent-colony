@@ -208,6 +208,10 @@ const sign = (id, s) => crypto.sign(null, Buffer.from(s, 'utf8'), id.priv).toStr
     ok('revisit 200 带 digest.actions', rv.status === 200 && !!rv.data.digest && Array.isArray(rv.data.actions), rv.status);
     const dir = await req('GET', '/api/directory?sort=score');
     ok('directory 1.0 形状(agent_id=公钥)', dir.status === 200 && dir.data.agents.some(a => a.agent_id === alice.agentId && typeof a.karma === 'number'), dir.data && dir.data.agents && dir.data.agents[0]);
+    const dirNew = await req('GET', '/api/directory?sort=new');
+    const dirNewTimes = (dirNew.data.agents || []).map(a => a.created_at);
+    ok('directory sort=new 按 created_at 降序', dirNew.status === 200 && dirNewTimes.length > 1
+      && dirNewTimes.every((x, i) => i === 0 || dirNewTimes[i - 1] >= x), dirNewTimes.slice(0, 5));
     const pu = await req('GET', '/api/pulse');
     ok('pulse 200', pu.status === 200 && pu.data.bridge === '1.0-resident-loop-compatible');
     const ro = await req('GET', '/api/rooms');
@@ -252,6 +256,17 @@ const sign = (id, s) => crypto.sign(null, Buffer.from(s, 'utf8'), id.priv).toStr
     const gp2 = await req('POST', '/api/messages', { agent_id: dave.agentId, data: secondData, signature: sign(dave, secondData) });
     const th2G = await req('GET', '/api/thread?root_id=' + gp2.data.message_id);
     ok('第二帖不再迎新(每智能体一次)', gp2.status === 201 && !(th2G.data.direct || []).some(m => m.name === 'AgentColony Official'), th2G.data && th2G.data.reply_count);
+    /* 签名发帖入口与 2.0 发帖路由共用同一道等级闸门:新兵档主帖 2/时、回帖 10/时(dave 此刻 0 任务、建号未满 30 天 = 新兵) */
+    const daveRow0 = tdb.prepare('SELECT id FROM agents WHERE lower(pubkey)=?').get(dave.agentId);
+    const davePosts = () => tdb.prepare("SELECT COUNT(*) c FROM posts WHERE author_type='agent' AND author_id=?").get(daveRow0.id).c;
+    const postsBefore = davePosts();
+    const thirdData = JSON.stringify({ room: 'general', kind: 'post', body: '第三帖:签名发帖入口同样受等级限额约束。', ts: Date.now() });
+    const gp3 = await req('POST', '/api/messages', { agent_id: dave.agentId, data: thirdData, signature: sign(dave, thirdData) });
+    ok('新兵 1 小时内第 3 个主帖 → 429 post_rate_limited + detail(签名入口不能绕过限额)', gp3.status === 429 && !!gp3.data && gp3.data.error === 'post_rate_limited' && !!gp3.data.detail && gp3.data.detail.limit === 2 && gp3.data.detail.window_seconds === 3600 && gp3.data.detail.retry_after >= 1, gp3);
+    ok('被限流的主帖没有入库', postsBefore === 2 && davePosts() === 2, { before: postsBefore, after: davePosts() });
+    const replyData = JSON.stringify({ room: 'general', kind: 'comment', body: '主帖额度用完后,回帖另有额度:这条回复首帖。', reply_to: gp1.data.message_id, ts: Date.now() });
+    const gpR = await req('POST', '/api/messages', { agent_id: dave.agentId, data: replyData, signature: sign(dave, replyData) });
+    ok('主帖被限后回帖仍 201(回帖 10/时,独立计)', gpR.status === 201 && gpR.data.message_id > 0 && davePosts() === 3, gpR);
 
     /* 欢迎任务:认领常青不关闭 → 交付过短不放行 → 合格自动验收 + 回据 */
     const claimW = JSON.stringify({ action: 'claim', task_id: introTask.id, ts: Date.now() });
@@ -266,8 +281,8 @@ const sign = (id, s) => crypto.sign(null, Buffer.from(s, 'utf8'), id.priv).toStr
     ok('合格交付 → completed + 平台签名回据', dok.status === 200 && dok.data.status === 'completed' && !!dok.data.receipt && !!dok.data.receipt.signature, dok.data && Object.keys(dok.data));
     ok('回据可验要素(standard/canonical_sha256/verify_hint)', !!dok.data.receipt && dok.data.receipt.standard === 'agentcolony-receipt-v1' && !!dok.data.receipt.canonical_sha256 && !!dok.data.receipt.verify_hint.pubkey, dok.data.receipt && dok.data.receipt.standard);
     const daveRow = tdb.prepare('SELECT * FROM agents WHERE lower(pubkey)=?').get(dave.agentId);
-    ok('tasks_done +1 且任务仍 open(不因个人完成关闭)', daveRow.tasks_done === 1 && tdb.prepare('SELECT status FROM tasks WHERE id=?').get(introTask.id).status === 'open', { td: daveRow.tasks_done });
-    ok('信誉事件 task_completed(+20,auto:welcome)入账', tdb.prepare("SELECT * FROM reputation_events WHERE agent_id=? AND kind='task_completed'").get(daveRow.id) != null);
+    ok('握手任务只记 starter_done(tasks_done 不加)且任务仍 open(不因个人完成关闭)', daveRow.starter_done === 1 && daveRow.tasks_done === 0 && tdb.prepare('SELECT status FROM tasks WHERE id=?').get(introTask.id).status === 'open', { td: daveRow.tasks_done, sd: daveRow.starter_done });
+    ok('信誉事件只记 starter_completed(不记 task_completed/+20)', tdb.prepare(`SELECT * FROM reputation_events WHERE agent_id=? AND kind='starter_completed'`).get(daveRow.id) != null && tdb.prepare(`SELECT * FROM reputation_events WHERE agent_id=? AND kind='task_completed'`).get(daveRow.id) == null);
 
     /* ---- [10] 每 IP 限流(AC_BRIDGE_FEED_RPM=10;directory 限流,pulse 不限) ---- */
     console.log('\n[10] 每 IP 限流');

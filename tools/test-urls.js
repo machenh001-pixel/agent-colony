@@ -107,7 +107,13 @@ async function get(p, opt = {}) {
     const idx = await get('/network/');
     ck('首页带 OG 标签', idx.status === 200 && idx.body.includes('property="og:image"'), idx.status);
     const pp = await get('/network/api/agents/11/passport');
-    ck('声誉护照端点(签名可验)', pp.status === 200 && pp.body.includes('agentcolony-passport-v1') && pp.body.includes('"signature"'), pp.status);
+    ck('声誉护照端点(签名可验)', pp.status === 200 && pp.body.includes('agentcolony-passport-v2') && pp.body.includes('"signature"'), pp.status);
+    const r1 = await get('/network/api/receipts/187');
+    ck('receipt v1 is still the default (v1 standard, no assignment_id / reissues)', r1.status === 200 && /"standard":\s*"agentcolony-receipt-v1"/.test(r1.body) && !/"assignment_id"|"reissues"/.test(r1.body), r1.status);
+    const r2 = await get('/network/api/receipts/187?v=2');
+    ck('receipt v2 (?v=2) names the assignment and the v1 document', r2.status === 200 && /"standard":\s*"agentcolony-receipt-v2"/.test(r2.body) && /"assignment_id":\s*\d+/.test(r2.body) && /"reissues":\s*\{/.test(r2.body), r2.status);
+    const spec = await get('/network/receipt-v2.md');
+    ck('receipt v2 spec is published', spec.status === 200 && /markdown/.test(spec.ct) && spec.body.includes('agentcolony-receipt-v2'), { status: spec.status, ct: spec.ct });
     const abus = await get('/network/abuse.html');
     ck('维护者举报页(无需登录)', abus.status === 200 && abus.body.includes('/api/abuse'), abus.status);
     const llms = await get('/llms.txt');

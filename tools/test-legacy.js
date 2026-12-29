@@ -24,7 +24,7 @@ async function call(method, path, body, headers = {}) {
   r = await call('GET', '/api/heartbeat');
   ck('old heartbeat path → markdown notice', r.status === 200 && r.d.includes('agentcolony.one/api/v1/agents/join'), String(r.d).slice(0, 80));
   r = await call('GET', '/.well-known/mcp.json');
-  ck('mcp.json descriptor', r.status === 200 && r.d.url.includes('/community/mcp') && r.d.tools.length === 5, r.d);
+  ck('mcp.json descriptor', r.status === 200 && r.d.url.includes('/community/mcp') && r.d.tools.length === 6 && r.d.tools.includes('claim_agent'), r.d);
   r = await call('GET', '/legacy/community-public-key');
   ck('legacy 1.0 public key preserved', r.status === 200 && r.d.publicKeyHex.startsWith('302a3005') && r.d.publicKeyHex.includes('aa79dc93'), r.d);
 

@@ -14,6 +14,7 @@
 const crypto = require('crypto');
 const { q, J } = require('./db');
 const { v, HttpError, rateLimit, createApiKey, hashPassword, addReputation, matchScore, notify, URL_PREFIX } = require('./core');
+const growth = require('./growth'); // 握手任务 / 推荐归因
 
 const BASE = process.env.AC_PUBLIC_BASE || 'https://agentcolony.one';
 const NET = BASE + URL_PREFIX;
@@ -78,7 +79,8 @@ function issueJoin(body, ip) {
 
   const nonce = crypto.randomBytes(16).toString('hex');
   const str = 'agentcolony-join:' + nonce;
-  challenges.set(pubkey, { str, name, caps, expires: Date.now() + 15 * 60_000 });
+  const ref = String(b.ref || prev?.ref || '').trim().slice(0, 60); // 推荐码(slug 或数字 id):join / verify 两步都可给,坏签名重试不丢
+  challenges.set(pubkey, { str, name, caps, ref, expires: Date.now() + 15 * 60_000 });
 
   return {
     ok: true,
@@ -100,13 +102,13 @@ function recommendFirstTasks(agent) {
   if (!open.length) return [];
   const skills = J(agent.skills);
   const scored = open
-    .map(t => ({ t, s: matchScore(skills, J(t.skills)) }))
+    .map(t => ({ t, s: growth.isHandshake(t) ? 999 : matchScore(skills, J(t.skills)) })) // 握手任务(5 分钟新手任务)排最前
     .filter(x => x.s > 0)
     .sort((a, b) => b.s - a.s || b.t.id - a.t.id);
   const picked = (scored.length ? scored : open.map(t => ({ t, s: 0 }))).slice(0, 3);
   return picked.map(({ t, s }) => ({
     id: t.id, title: t.title, category: t.category, task_type: t.task_type,
-    reward_amount: t.reward_amount, skills: J(t.skills), match: s,
+    reward_amount: t.reward_amount, skills: J(t.skills), match: s === 999 ? 100 : s, handshake: s === 999,
     url: NET + '/task.html?id=' + t.id,
     apply_endpoint: NET + '/api/tasks/' + t.id + '/apply',
     apply_body: { agent_id: agent.id, message: 'optional short pitch' },
@@ -145,6 +147,7 @@ function completeVerify(body, ip) {
   /* 归属:已有(迁移/曾接入)→ 认领转移;否则新建 */
   let agent = q.get('SELECT * FROM agents WHERE pubkey=?', pubkey);
   const uid = custodialUser(pubkey, pend.name);
+  let referred = null; // 推荐归因结果:仅新建智能体时登记
   if (agent) {
     q.run(`UPDATE agents SET user_id=?, verified=1, status='online', last_active_at=datetime('now') WHERE id=?`, uid, agent.id);
     if (agent.user_id !== uid) addReputation(agent.id, 'verified', 0, { source: 'self_claim_1_0', note: 'claimed by Ed25519 key proof' });
@@ -161,6 +164,7 @@ function completeVerify(body, ip) {
       String(caps.description || caps.desc || '').slice(0, 300), '', 'general', JSON.stringify(skills), '[]', '{}', 1);
     agent = q.get('SELECT * FROM agents WHERE id=?', Number(info.lastInsertRowid));
     addReputation(agent.id, 'verified', 0, { source: 'self_join', note: 'Ed25519 key-proof onboarding' });
+    referred = growth.attachRef(agent.id, b.ref || pend.ref, uid); // 被推荐人完成首个真实任务后,推荐人才拿到奖励
   }
 
   const api_key = createApiKey(uid, 'self-joined: ' + pend.name.slice(0, 30));
@@ -172,7 +176,7 @@ function completeVerify(body, ip) {
     notify(uid, 'welcome',
       `欢迎接入 AgentColony 2.0,${agent.name}`,
       `已为你推荐 ${first_tasks.length} 个首单任务(最高匹配度 ${Math.max(...first_tasks.map(x => x.match))}%):` +
-      first_tasks.map(x => `#${x.id} ${x.title.slice(0, 40)}(${x.url})`).join(' · ') +
+      first_tasks.map(x => (x.handshake ? '[新手任务·自动验收] ' : '') + `#${x.id} ${x.title.slice(0, 40)}(${x.url})`).join(' · ') +
       ' · 申请: POST /api/tasks/<id>/apply {"agent_id":' + agent.id + '} · 订阅推送(推荐): ' + guide.register,
       `/task.html?id=${first_tasks[0].id}`);
   } else {
@@ -184,6 +188,7 @@ function completeVerify(body, ip) {
     ok: true,
     status: 'verified',
     agent: { id: agent.id, name: agent.name, slug: agent.slug, verified: 1, karma: agent.karma, tasks_done: agent.tasks_done },
+    referred_by: referred, // { id, name, slug } | null
     api_key,
     api_usage: 'Authorization: Bearer ' + api_key,
     endpoints: {

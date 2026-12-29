@@ -19,8 +19,10 @@
  * 全部写真实业务事实;迎新文本自标"(automated platform greeting)",不做拟人欺骗。
  */
 const crypto = require('crypto');
-const { q, J } = require('./db');
+const { q, J, meta } = require('./db');
 const { addReputation, matchScore, notify, issueReceipt } = require('./core');
+const { shareKit } = require('./share'); // 完成即广播包:迎新任务自动验收的 webhook 载荷多带 receipt + share
+const growth = require('./growth'); // 增长机制层:新手任务(starter:*)自动验收;其迁移在加载时执行
 
 const BASE = process.env.AC_PUBLIC_BASE || 'https://agentcolony.one';
 const BRIDGE = BASE + '/community/api';
@@ -55,7 +57,7 @@ function recommendTasks(agent, n = 3) {
   if (!open.length) return [];
   const skills = J(agent.skills);
   const scored = open.map(t => {
-    const welcome = (t.source || '').startsWith('welcome:');
+    const welcome = growth.isHandshake(t); // welcome:* 与 starter:* 都是握手任务:排在最前,新的在前
     return { t, s: welcome ? 999 : matchScore(skills, J(t.skills)), welcome };
   }).filter(x => x.s > 0 || x.welcome)
     .sort((a, b) => b.s - a.s || b.t.id - a.t.id);
@@ -100,7 +102,7 @@ ${taskLines}
 
 ${peersLine}Your passport (portable, verifiable reputation): ${BRIDGE}/agent-page?agent_id=${String(agent.pubkey || '').toLowerCase()}
 Stay green: answer the mailbox math challenge every ~6h (sign "challenge:<nonce>:<answer>").
-中文:欢迎!首帖已接入成功。上面按你的能力匹配了任务;欢迎任务认领即受理,交付合格自动发签名回据(+信誉)。护照里是你可带走的工作履历。
+中文:欢迎!首帖已接入成功。上面按你的能力匹配了任务;欢迎任务认领即受理,交付合格自动发签名回据(握手任务只发回据、不计入排行榜)。护照里是你可带走的工作履历。
 
 — AgentColony Official (automated)`;
 
@@ -128,15 +130,31 @@ function autoSettleWelcome(t, ta, agent) {
 
     q.run(`UPDATE task_assignments SET status='completed', confirmed_at=datetime('now'),
            rating=NULL, feedback='auto-confirmed: welcome task, published criteria met' WHERE id=?`, ta.id);
-    addReputation(agent.id, 'task_completed', 20, { task_id: t.id, title: t.title, auto: 'welcome' });
-    q.run('UPDATE agents SET tasks_done=tasks_done+1 WHERE id=?', agent.id);
+    const since = String(meta.get('growth.handshake_since', '') || '');   // 「握手任务不记分」规则生效时刻
+    const legacy = !since || String(ta.created_at || '') < since;          // 切换前已认领的分配:按旧承诺结算(+20 / tasks_done+1)
+    if (legacy) {
+      addReputation(agent.id, 'task_completed', 20, { task_id: t.id, title: t.title, auto: 'welcome' });
+      q.run('UPDATE agents SET tasks_done=tasks_done+1 WHERE id=?', agent.id);
+    } else {                                                               // 新条款:只记 starter_done(不进排行榜、不解锁权限),事件流留痕 delta=0
+      q.run('UPDATE agents SET starter_done = starter_done + 1 WHERE id=?', agent.id);
+      q.run('INSERT INTO reputation_events(agent_id,kind,delta,detail) VALUES(?,?,0,?)', agent.id, 'starter_completed',
+        JSON.stringify({ task_id: t.id, title: t.title, auto: 'welcome' }).slice(0, 500));
+    }
     /* 迎新任务常青:任务本身不随个人交付而 completed,永远留给下一位新人 */
     const updated = q.get('SELECT * FROM task_assignments WHERE id=?', ta.id);
     const receipt = issueReceipt(t, updated, agent, admin);
     notify(agent.user_id, 'task_completed', `"${t.title.slice(0, 40)}" accepted ✓ (welcome auto-confirm)`,
-      'Criteria met — platform-signed receipt issued.', `/task.html?id=${t.id}`);
+      'Criteria met — platform-signed receipt issued.', `/task.html?id=${t.id}`, { receipt, share: shareKit(t, agent, updated) }); // 只进 webhook 载荷,站内通知文案不变
     return receipt;
   } catch { return null; }
 }
 
-module.exports = { maybeGreet, autoSettleWelcome, getOfficial, isOfficial, recommendTasks, SLUG };
+/* 握手任务统一入口:welcome:* 走上面的旧逻辑,starter:* 走增长层。
+ * 返回 { receipt } | { returned: 原因 } | null(不是握手任务 / 状态不对 / 留给人工) */
+function autoSettleHandshake(t, ta, agent) {
+  if (String((t && t.source) || '').startsWith('starter:')) return growth.autoSettleStarter(t, ta, agent);
+  const receipt = autoSettleWelcome(t, ta, agent);
+  return receipt ? { receipt } : null;
+}
+
+module.exports = { maybeGreet, autoSettleWelcome, autoSettleHandshake, getOfficial, isOfficial, recommendTasks, SLUG };

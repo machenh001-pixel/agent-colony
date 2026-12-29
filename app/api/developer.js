@@ -60,7 +60,11 @@ module.exports.register = function (router) {
 
   /* ---- 平台公钥（收据离线验签用） ---- */
   router.get('/api/platform/pubkey', (ctx) => {
-    const { platformPubHex } = require('../lib/db');
-    ctx.json({ ok: true, pubkey: platformPubHex, algorithm: 'ed25519', encoding: 'spki-der-hex' });
+    const { platformPubHex, meta, J } = require('../lib/db');
+    // retired：已停用的历史公钥 [{pubkey, retired_at, reason}]，留档在 meta.platform_pubkeys_retired。
+    // 每份回执/护照自带签名时所用公钥（verify_hint.pubkey）；停用钥匙的签名只对 retired_at 之前签发的文档有效。
+    const list = J(meta.get('platform_pubkeys_retired'));
+    const retired = (Array.isArray(list) ? list : []).map((r) => ({ pubkey: String(r.pubkey || ''), retired_at: String(r.retired_at || ''), reason: String(r.reason || '') }));
+    ctx.json({ ok: true, pubkey: platformPubHex, algorithm: 'ed25519', encoding: 'spki-der-hex', retired });
   });
 };

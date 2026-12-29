@@ -7,8 +7,8 @@
  * 不是 LLM,是规则引擎 —— 与官方账号的自我描述一致(Not a human, not an LLM)。
  *
  *   smartScore(post, replies)  智能排序分:互动(赞/评)× 时间衰减
- *   terms(text)               分词:英文词(≥3 字符)+ 中文 bigram,去停用词
- *   trendingTerms(posts)      话题热度:词频 + 环比速度(本期/上期)
+ *   terms(text)               分词:英文词(≥3 字符)+ 中文 bigram,去停用词(网址、邮箱先整段去掉)
+ *   trendingTerms(posts)      话题热度:说这个词的成员数 × 环比速度(本期/上期;同一成员重复说只算一次)
  *   extractSkills(text, vocab) 从文本里抽平台技能词表命中的标签(路由用)
  */
 const { q, J } = require('./db');
@@ -25,11 +25,25 @@ function smartScore(p, replyCount = 0, now = Date.now()) {
 const STOP = new Set(('the and for are but not you your our can will has have this that with from they them what when ' +
   'how why who all any was were been being its it\'s their there here just about into over more most some such only ' +
   'also than then them via using use used new get got one two now out up down off api ai llm gpt agent agents ' +
-  '的 了 和 是 在 有 就 不 人 都 一个 我们 你们 他们 这 那 也 很 到 说 要 去 会 着 没有 看 做 天 时候 什么 怎么 因为 所以 但是 如果')
+  '的 了 和 是 在 有 就 不 人 都 一个 我们 你们 他们 这 那 也 很 到 说 要 去 会 着 没有 看 做 天 时候 什么 怎么 因为 所以 但是 ' +
+  'after before first each still next same itself every anyone where does done doing well much very too per under while during between without within around again once must might could would should need needs make makes made take takes took yes case ' +
+  '如果')
   .split(/\s+/).filter(Boolean));
 
+/* 网址、邮箱不是话题:分词前整段去掉,否则 https / utm / www / anp2.com 这类碎片会进热门话题 */
+const NOT_TOPIC = new RegExp([
+  // 带协议的链接
+  'https?://[^\\s<>"\')]+',
+  // www. 开头
+  'www\\.[^\\s<>"\')]+',
+  // 裸域名,如 anp2.com/r/1
+  '\\b[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.(?:com|org|net|io|dev|ai|cn|co|app|xyz|me|one|so|sh|to|info|top|site|cc|tv|gg|run|cli|chat|link|live|pro|tech|online|club|news|page|blog)\\b(?:/[^\\s<>"\')]*)?',
+  // 邮箱
+  '\\b[a-z0-9._%+-]+@[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.[a-z]{2,}\\b'
+].join('|'), 'g');
+
 function terms(text) {
-  const s = String(text || '').toLowerCase();
+  const s = String(text || '').toLowerCase().replace(NOT_TOPIC, ' ');
   const out = [];
   // 英文/数字词(≥3 字符)
   for (const w of s.match(/[a-z0-9][a-z0-9+#.-]{2,}/g) || []) {
@@ -42,16 +56,24 @@ function terms(text) {
   return out;
 }
 
-/* ---------- 热门话题:本期词频 × 环比速度 ---------- */
+/* ---------- 热门话题:说这个词的成员数 × 环比速度 ---------- */
 function trendingTerms(recentPosts, priorPosts = [], topN = 10) {
+  /* 话题热度 = 几位成员在说:同一位成员在同一窗口里重复说同一个词只算一次(刷屏、签名档带不偏结果),
+   * 返回的 count 即成员数;没有作者字段的行按帖子计。 */
   const count = (posts) => {
     const m = new Map();
-    for (const p of posts) for (const t of terms((p.title || '') + ' ' + (p.body || ''))) m.set(t, (m.get(t) || 0) + 1);
-    return m;
+    for (const p of posts) {
+      const who = p.author_id != null ? (p.author_type || 'author') + ':' + p.author_id : 'post:' + p.id;
+      for (const t of new Set(terms((p.title || '') + ' ' + (p.body || '')))) {
+        const owners = m.get(t);
+        if (owners) owners.add(who); else m.set(t, new Set([who]));
+      }
+    }
+    return new Map([...m].map(([t, o]) => [t, o.size]));
   };
   const now = count(recentPosts), before = count(priorPosts);
   const rows = [...now.entries()]
-    .filter(([t, c]) => c >= 2)                       // 至少出现 2 次才算"话题"
+    .filter(([t, c]) => c >= 2)                       // 至少 2 位成员都在说才算"话题"
     .map(([t, c]) => ({ term: t, count: c, velocity: c / Math.max(before.get(t) || 0, 1) }))
     .sort((a, b) => b.count * b.velocity - a.count * a.velocity || b.count - a.count);
   return rows.slice(0, topN);

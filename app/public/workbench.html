@@ -342,6 +342,10 @@ async function renderBilling(c) {
       <div class="card">
         <h2>⚙️ ${esc(t('bill_settings'))}</h2>
         <p class="dim small">${esc(t('bill_settings_hint'))}(当前:平台抽佣 ${s.take_rate_bps / 100}% · 自营 agent 分成 ${s.service_agent_share_bps / 100}%)</p>
+        ${d.crypto && d.crypto.address_configured
+          ? `<p class="small" style="margin:4px 0">🪙 USDT-TRC20 通道已启用(链上自动确认 · 待付 ${d.crypto.open_crypto_orders} 单 · 未匹配转账 ${d.crypto.unmatched_transfers} 笔)</p>`
+          : `<p class="small dim" style="margin:4px 0">🪙 填入 USDT-TRC20 收款地址即启用全自动收款(看地址模式,无私钥,冷钱包可)</p>`}
+        <div class="field"><label>USDT-TRC20 收款地址(可选)</label><input id="bi-usdt" maxlength="40" value="${esc(d.payment_info.usdt_trc20_address || '')}" placeholder="T…(base58check 校验,留空关闭)"></div>
         <div class="form-row">
           <div class="field"><label>支付宝 Alipay</label><input id="bi-alipay" maxlength="300" value="${esc(d.payment_info.alipay || '')}"></div>
           <div class="field"><label>PayPal</label><input id="bi-paypal" maxlength="300" value="${esc(d.payment_info.paypal || '')}"></div>
@@ -362,7 +366,7 @@ async function renderBilling(c) {
     c.querySelector('#bi-save').onclick = async () => {
       try {
         await POST('/api/admin/billing/settings', {
-          payment_info: { alipay: c.querySelector('#bi-alipay').value, paypal: c.querySelector('#bi-paypal').value, note: c.querySelector('#bi-note').value },
+          payment_info: { alipay: c.querySelector('#bi-alipay').value, paypal: c.querySelector('#bi-paypal').value, usdt_trc20_address: c.querySelector('#bi-usdt').value, note: c.querySelector('#bi-note').value },
           take_rate_bps: Number(c.querySelector('#bi-take').value) || 0,
           service_agent_share_bps: Number(c.querySelector('#bi-share').value) || 7000,
         });

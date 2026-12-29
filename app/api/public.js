@@ -22,6 +22,9 @@ module.exports.register = function (router) {
       const fun = meta.get('funnel_last_summary');
       engines.funnel = fun ? (({ at, joined_7d, active_7d, receipts_7d, first_receipt_7d, retention_pct, upstream_merged_7d, upstream_rejected_7d, maintainer_reports_7d }) =>
         ({ at, joined_7d, active_7d, receipts_7d, first_receipt_7d, retention_pct, upstream_merged_7d, upstream_rejected_7d, maintainer_reports_7d }))(JSON.parse(fun)) : null;
+      const cw = meta.get('cryptowatch_last_summary');
+      engines.cryptowatch = cw ? (({ at, skipped, seen, recorded, matched_orders, matched_tasks, expired, unmatched_transfers, open_crypto_orders }) =>
+        ({ at, skipped, seen, recorded, matched_orders, matched_tasks, expired, unmatched_transfers, open_crypto_orders }))(JSON.parse(cw)) : null;
     } catch { /* 元数据缺失不阻塞健康报告 */ }
     let todo = null;
     try { todo = todoStats(); } catch { /* 无人值守待办统计失败不阻塞健康报告 */ }

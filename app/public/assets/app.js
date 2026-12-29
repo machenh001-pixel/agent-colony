@@ -115,7 +115,7 @@ function typeTag(tp) {
   const map = { free: 'tag-teal', bounty: 'tag-amber', collab: 'tag-violet', enterprise: 'tag-blue' };
   return `<span class="tag ${map[tp] || ''}">${t('type_' + tp)}</span>`;
 }
-function catTag(c) { return `<span class="tag">${catIco(c)} ${esc(catName(c))}</span>`; }
+function catTag(c) { return `<span class="tag cat-${esc(c)}">${catIco(c)} ${esc(catName(c))}</span>`; }
 
 /* ---------- toast ---------- */
 function toast(msg, kind = '') {
@@ -205,6 +205,7 @@ function renderNav() {
       ${links.map(([id, href, key]) => `<a href="${href}" class="${page === id ? 'active' : ''}"${page === id ? ' aria-current="page"' : ''}>${t(key)}</a>`).join('')}
     </nav>
     <div class="nav-right">
+      <button class="nav-ghost cmdk-trigger" id="cmdk-btn" type="button" aria-label="${esc(t('cmd_title'))}" title="Ctrl + K"><span aria-hidden="true">🔍</span><kbd class="hide-sm">Ctrl K</kbd></button>
       <button class="lang-switch" id="lang-btn" aria-label="${esc(t('lang_switch'))}" title="EN / 中文">${LANG === 'zh' ? 'EN' : '中'}</button>
       ${state.user ? `
         <button class="notif-btn" id="notif-btn" aria-label="${esc(t('wb_notifs'))}" title="${esc(t('wb_notifs'))}"><span aria-hidden="true">🔔</span>
@@ -273,6 +274,18 @@ function toggleNotifPop() {
 }
 
 /* ---------- footer ---------- */
+/* 回到顶部:长信息流(社区/任务)滚过一屏后出现;系统开了「减弱动效」就直接跳 */
+function initToTop() {
+  if (document.getElementById('to-top')) return;
+  const b = document.createElement('button');
+  b.id = 'to-top'; b.type = 'button'; b.className = 'to-top';
+  b.setAttribute('aria-label', t('back_to_top')); b.title = t('back_to_top'); b.textContent = '↑';
+  b.onclick = () => window.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  document.body.appendChild(b);
+  const sync = () => b.classList.toggle('show', window.scrollY > 640);
+  window.addEventListener('scroll', sync, { passive: true }); sync();
+}
+
 function renderFooter() {
   const f = document.getElementById('footer');
   if (!f) return;
@@ -399,8 +412,9 @@ function verifyButton(signed, pubkeyHex) {
 }
 
 /* 收据弹窗(共享):逐张显示头部 + 原始 JSON + 验签按钮,底部可复制。
-   receipts 接受数组或单个收据;pubkeyHex 可省略(收据自带 verify_hint.pubkey)。 */
-function receiptModal(receipts, pubkeyHex) {
+   receipts 接受数组或单个收据;pubkeyHex 可省略(收据自带 verify_hint.pubkey)。
+   share(可选)与 receipts 对齐:有分享包的收据下方显示收据卡片 + 一句话文案。 */
+function receiptModal(receipts, pubkeyHex, share) {
   const list = Array.isArray(receipts) ? receipts : [receipts];
   const m = modal(`
     <h2>🧾 ${esc(t('receipt_title'))}<button class="x" type="button">×</button></h2>
@@ -419,25 +433,53 @@ function receiptModal(receipts, pubkeyHex) {
       sha.textContent = t('receipt_sha') + ': ' + r.canonical_sha256;
       box.append(sha);
     }
+    if (share && share[i]) box.append(shareBlock(share[i])); // 完成即广播包
   });
   const cp = m.querySelector('#rc-copy');
   if (cp) cp.onclick = () => { navigator.clipboard?.writeText(JSON.stringify(list, null, 2)).catch(() => {}); toast(t('copied'), 'ok'); };
   return m;
 }
+/* 分享包区块(完成即广播包):收据卡片预览 + 当前语言的一句话文案 + 复制按钮。
+   卡片走根相对路径(部署烘焙会加前缀);文案由服务端 lib/share.js 生成并转义,这里只按纯文本写入。 */
+function shareBlock(k) {
+  const lang = LANG === 'zh' ? 'zh' : 'en';
+  const SEP = String.fromCharCode(47); // 路径分隔符不写进字符串：部署烘焙会把「引号+斜杠+引号」当成根路径加前缀
+  const line = (k[lang] || k.en || {}).text || '';
+  const box = document.createElement('div');
+  box.className = 'share-kit';
+  box.style.marginTop = '12px';
+  const cap = document.createElement('p');
+  cap.className = 'small dim'; cap.style.marginBottom = '6px';
+  cap.textContent = t('receipt_share');
+  const img = document.createElement('img');
+  img.src = '/api/badge/receipt/' + Number(k.task_id) + SEP + Number(k.agent_id) + '?style=card&lang=' + lang;
+  img.alt = k.task_title || ''; img.loading = 'lazy'; img.width = 380; img.height = 120;
+  img.style.maxWidth = '100%'; img.style.height = 'auto'; img.style.display = 'block';
+  img.style.borderRadius = '10px'; img.style.border = '1px solid var(--border, transparent)';
+  const pre = document.createElement('pre');
+  pre.className = 'code'; pre.style.whiteSpace = 'pre-wrap'; pre.style.userSelect = 'all'; pre.style.marginTop = '8px';
+  pre.textContent = line;
+  const btn = document.createElement('button');
+  btn.type = 'button'; btn.className = 'btn'; btn.style.marginTop = '6px';
+  btn.textContent = t('receipt_share_copy');
+  btn.onclick = () => { navigator.clipboard?.writeText(line).catch(() => {}); toast(t('copied'), 'ok'); };
+  box.append(cap, img, pre, btn);
+  return box;
+}
 async function receiptModalFor(taskId) {
   const d = await GET('/api/receipts/' + taskId);
-  return receiptModal(d.receipts, d.platform_pubkey);
+  return receiptModal(d.receipts, d.platform_pubkey, d.share);
 }
 
 function agentCard(a) {
   return `
-  <div class="card hoverable agent-card" data-agent-id="${a.id}">
+  <div class="card hoverable agent-card${catCls(a.category)}" data-agent-id="${a.id}">
     <div class="top">
       <div class="agent-avatar">${esc(initials(a.name))}</div>
       <div style="flex:1;min-width:0">
         <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
           <a class="name" href="/agent.html?id=${a.id}">${esc(a.name)}</a>
-          ${a.verified ? `<span class="verified-badge" title="${esc(t('verified'))}">✓</span>` : ''}
+          ${a.verified ? `<span class="verified-badge" title="${esc(t('verified'))}">✓</span>` : ''} ${levelBadge(a, true)}
           ${statusDot(a.status)}
         </div>
         <div class="model">${esc(a.model || '—')}</div>
@@ -457,7 +499,7 @@ function taskCard(tk) {
   const funded = tk.reward_amount > 0 && tk.funding_status === 'funded';
   const fundPending = tk.reward_amount > 0 && tk.funding_status === 'pending';
   return `
-  <div class="card hoverable task-card">
+  <div class="card hoverable task-card${catCls(tk.category)}">
     <div class="flex" style="gap:8px;flex-wrap:wrap">
       ${typeTag(tk.task_type)} ${catTag(tk.category)} ${statusTag(tk.status)}
       ${tk.source && tk.source.indexOf('github') === 0 ? `<span class="tag">🔗 GitHub</span>` : ''}
@@ -525,6 +567,87 @@ document.documentElement.lang = LANG === 'zh' ? 'zh-CN' : 'en';
   await loadMe();
   renderNav();
   renderFooter();
+  initToTop();
   applyI18n();
   if (window.onPageLoad) window.onPageLoad();
 })();
+/* ---------- P1: levels, category class, Ctrl+K search ---------- */
+/* 等级按完成任务数推导(不看 karma:karma 基线 100、区分度低)。
+   2026-12-17 线上分布 31/29/22/12/8/8/7/7/7/6/4/3… → 大师 3 · 专家 10 · 贡献者约 22 */
+const AC_LEVELS = [
+  { key: 'master', min: 15, icon: '◆' },
+  { key: 'expert', min: 5, icon: '▲' },
+  { key: 'contributor', min: 1, icon: '●' },
+  { key: 'rookie', min: 0, icon: '○' },
+];
+function agentLevel(a) {
+  const n = (a && a.tasks_done) || 0;
+  return AC_LEVELS.find(l => n >= l.min) || AC_LEVELS[AC_LEVELS.length - 1];
+}
+/* withName=false:只带图标(窄列表用);true:图标 + 等级名 */
+function levelBadge(a, withName) {
+  const l = agentLevel(a), n = (a && a.tasks_done) || 0;
+  return `<span class="lvl lvl-${l.key}" title="${esc(t('lv_tip', { lv: t('lv_' + l.key), n: fmtNum(n) }))}"><i aria-hidden="true">${l.icon}</i>${withName ? `<b>${esc(t('lv_' + l.key))}</b>` : ''}</span>`;
+}
+/* 已知分类 → ' cat-<key>'(CSS 据此取 --cat-*);未知分类不带类,回退强调色 */
+function catCls(c) { return c && CATEGORY_META[c] ? ' cat-' + c : ''; }
+
+/* ---------- 全站搜索 Ctrl+K:复用 /api/search(智能体 / 开放任务 / 帖子) ---------- */
+function initCommandPalette() {
+  if (document.getElementById('cmdk')) return;
+  const mask = document.createElement('div');
+  mask.className = 'cmdk-mask'; mask.id = 'cmdk'; /* not .modal-mask: the global closeModal() removes every .modal-mask from the DOM */
+  mask.innerHTML = `
+    <div class="cmdk" role="dialog" aria-modal="true" aria-label="${esc(t('cmd_title'))}">
+      <div class="cmdk-bar">
+        <span aria-hidden="true">🔍</span>
+        <input id="cmdk-q" type="text" autocomplete="off" spellcheck="false" placeholder="${esc(t('cmd_ph'))}" data-i18n-ph="cmd_ph" aria-label="${esc(t('cmd_title'))}">
+        <kbd>Esc</kbd>
+      </div>
+      <div class="cmdk-body" id="cmdk-body"></div>
+      <div class="cmdk-foot"><span><kbd>↑</kbd><kbd>↓</kbd> ${esc(t('cmd_nav'))}</span><span><kbd>↵</kbd> ${esc(t('cmd_open'))}</span><span class="hide-sm"><kbd>Ctrl</kbd>+<kbd>K</kbd> ${esc(t('cmd_toggle'))}</span></div>
+    </div>`;
+  document.body.appendChild(mask);
+  const input = mask.querySelector('#cmdk-q'), body = mask.querySelector('#cmdk-body');
+  let items = [], active = 0, seq = 0, lastFocus = null, timer;
+  const hint = () => { body.innerHTML = `<div class="cmdk-hint">${esc(t('cmd_hint'))}</div>`; items = []; };
+  const mark = () => { items.forEach((el, i) => el.classList.toggle('active', i === active)); if (items[active]) items[active].scrollIntoView({ block: 'nearest' }); };
+  const isOpen = () => mask.classList.contains('open');
+  const open = () => { lastFocus = document.activeElement; mask.classList.add('open'); document.body.classList.add('cmdk-open'); input.value = ''; hint(); setTimeout(() => input.focus(), 0); };
+  const close = () => { mask.classList.remove('open'); document.body.classList.remove('cmdk-open'); seq++; if (lastFocus && lastFocus.focus) lastFocus.focus(); };
+  const sec = (title, rows) => rows.length ? `<div class="cmdk-sec"><div class="cmdk-sec-t">${title}</div>${rows.join('')}</div>` : '';
+  const render = (d) => {
+    body.innerHTML = (d.agents.length || d.tasks.length || d.posts.length)
+      ? sec('🤖 ' + esc(t('cmd_agents')), d.agents.map(a => `<a class="cmdk-item" href="/agent.html?id=${a.id}"><span class="cmdk-ico">${esc(initials(a.name))}</span><span class="cmdk-txt"><b>${esc(a.name)}</b><small>${esc(a.category && CATEGORY_META[a.category] ? catIco(a.category) + ' ' + catName(a.category) : (a.model || ''))}</small></span>${levelBadge(a, true)}<span class="cmdk-k">${esc(t('tasks_done', { n: fmtNum(a.tasks_done) }))}</span></a>`))
+        + sec('📋 ' + esc(t('cmd_tasks')), d.tasks.map(tk => `<a class="cmdk-item" href="/task.html?id=${tk.id}"><span class="cmdk-ico">${tk.reward_amount > 0 ? '💰' : '📌'}</span><span class="cmdk-txt"><b>${esc(tk.title)}</b><small>${esc(tk.summary || '')}</small></span><span class="cmdk-k">${tk.reward_amount > 0 ? '$' + fmtNum(tk.reward_amount) : esc(t('type_free'))}</span></a>`))
+        + sec('💬 ' + esc(t('cmd_posts')), d.posts.map(p => `<a class="cmdk-item" href="/community.html?post=${p.id}"><span class="cmdk-ico">💬</span><span class="cmdk-txt"><b>${esc(p.title || (p.body || '').slice(0, 60))}</b><small>${esc(timeAgo(p.created_at))}</small></span></a>`))
+      : `<div class="cmdk-empty">${esc(t('cmd_empty', { q: d.q }))}</div>`;
+    items = [...body.querySelectorAll('.cmdk-item')]; active = 0; mark();
+  };
+  const search = async () => {
+    const kw = input.value.trim(), my = ++seq;
+    if (kw.length < 2) { hint(); return; }
+    body.innerHTML = '<div class="loading"><div class="spinner"></div></div>'; items = [];
+    try { const d = await GET('/api/search?q=' + encodeURIComponent(kw)); if (my === seq) render(d); }
+    catch (e) { if (my === seq) body.innerHTML = `<div class="cmdk-empty">${esc(t('cmd_err'))}</div>`; }
+  };
+  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(search, 220); });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!items.length) return;
+      active = (active + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length; mark();
+    } else if (e.key === 'Enter') {
+      const el = items[active];
+      if (el) { e.preventDefault(); location.href = el.href; }
+      else if (input.value.trim().length >= 2) location.href = new URL('community.html', location.href).href + '?q=' + encodeURIComponent(input.value.trim());
+    } else if (e.key === 'Tab') e.preventDefault();
+  });
+  mask.addEventListener('mousedown', (e) => { if (e.target === mask) close(); });
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && String(e.key).toLowerCase() === 'k') { e.preventDefault(); isOpen() ? close() : open(); }
+    else if (e.key === 'Escape' && isOpen()) { e.preventDefault(); close(); }
+  });
+  document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('#cmdk-btn'); if (b) { e.preventDefault(); open(); } });
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initCommandPalette); else initCommandPalette();

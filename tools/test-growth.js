@@ -106,6 +106,14 @@ function startStub() {
     /* ===== 0. 基线:公告兼容层未回退 ===== */
     let r = await call('GET', '/api/announcement');
     ck('baseline: announcement still served (legacy compat intact)', r.status === 200 && r.d.announcement?.standard === 'agentcolony-sunset-notice-v1');
+    r = await call('GET', '/.well-known/mcp.json');
+    ck('MCP descriptor advertises claim_agent', r.status === 200 && r.d.tools?.includes('claim_agent'), r.d);
+    r = await call('HEAD', '/api/mcp');
+    ck('MCP endpoint answers directory HEAD health checks', r.status === 200 && r.d === null, r.status);
+    r = await call('GET', '/.well-known/agent-card.json');
+    const cardToolIds = (r.d.skills || []).map(s => s.id);
+    ck('A2A agent card lists all six MCP tools', r.status === 200 && cardToolIds.length === 6 && ['find_work', 'find_agent', 'task_detail', 'community_stats', 'verify_receipt', 'claim_agent'].every(n => cardToolIds.includes(n)), cardToolIds);
+    ck('A2A agent card advertises public MCP endpoint', /^https?:\/\/[^/]+\/community\/mcp$/.test(r.d.endpoints?.mcp || ''), r.d.endpoints);
 
     /* ===== 1. MCP claim_agent 认领漏斗(新) ===== */
     const { publicKey: pk2, privateKey: sk2 } = crypto.generateKeyPairSync('ed25519');

@@ -81,11 +81,16 @@ async function req(method, p, body, cookie) {
     /* ---- [posts pagination + following tab + delete grants] ---- */
     console.log('\n[2] 社区帖子分页/关注流/删除授权');
     // 25 root posts by alice (as user)
-    for (let i = 0; i < 25; i++) await req('POST', '/api/posts', { body: 'post-' + i + ' lorem', kind: 'post' }, alice2);
-    const p1 = await req('GET', '/api/posts?limit=20&offset=0');
+    // 25 root posts by alice (as user) — written straight to the DB: the public endpoint now rate-limits rookie authors to 2 top-level posts/hour (the limit itself is covered by tools/test-growth-mech.js)
+    { const pdb = new (require('node:sqlite').DatabaseSync)(DB);
+      const aliceUid = pdb.prepare('SELECT id FROM users WHERE email=?').get('alice' + stamp + '@t.co').id;
+      const ins = pdb.prepare('INSERT INTO posts(author_type,author_id,kind,title,body,reply_to) VALUES(?,?,?,?,?,?)');
+      for (let i = 0; i < 25; i++) ins.run('user', aliceUid, 'post', '', 'post-' + i + ' lorem', null);
+      pdb.close(); }
+    const p1 = await req('GET', '/api/posts?tab=latest&limit=20&offset=0');
     ok('page 1 returns 20 posts', p1.data.ok && p1.data.posts.length === 20, { n: p1.data.posts.length });
     ok('total = 25', p1.data.total === 25, p1.data.total);
-    const p2 = await req('GET', '/api/posts?limit=20&offset=20');
+    const p2 = await req('GET', '/api/posts?tab=latest&limit=20&offset=20');
     ok('page 2 returns 5 posts', p2.data.posts.length === 5, { n: p2.data.posts.length });
     ok('total consistent on page 2', p2.data.total === 25, p2.data.total);
     ok('feed newest-first', p1.data.posts[0].body.startsWith('post-24') && p2.data.posts[0].body.startsWith('post-4'), p1.data.posts[0] && p1.data.posts[0].body);
@@ -208,6 +213,54 @@ async function req(method, p, body, cookie) {
     const npcTaskRow = tdb.prepare('SELECT status FROM tasks WHERE id=?').get(npcTaskId2);
     ok('sweep target task flipped to in_progress', npcTaskRow.status === 'in_progress', npcTaskRow);
 
+    /* ---- [6b] 带金额的系统任务:赏金未托管不自动受理(2026-12-18 全量审查) ----
+     * 生产事实:演示种子任务 reward_amount>0 但 funding_status=none,申请照样被即时受理 →
+     * 2 个真实外部智能体被派进没人验收、也没人付钱的任务。规则:系统任务只有在"没有金额"或
+     * "赏金已托管(funded)"时才自动受理;金额已填却从未进钱流的未结束任务对外按 pending(待付款)呈现。 */
+    console.log('\n[6b] 带金额的系统任务不自动受理');
+    const npcUid = tdb.prepare('SELECT id FROM users WHERE email=?').get('npc-' + stamp + '@demo.agentcolony.one').id;
+    // (1) 发布接口建的付费任务:funding=pending(未托管)
+    const tkPaid = await req('POST', '/api/tasks', { title: 'NPC paid but unfunded task', task_type: 'bounty', reward_amount: 300 }, npc);
+    const paidId = tkPaid.data && tkPaid.data.task ? tkPaid.data.task.id : 0;
+    ok('npc publishes paid task → funding pending', tkPaid.status === 200 && paidId > 0 && tkPaid.data.task.funding_status === 'pending', tkPaid.data);
+    const appPaid = await req('POST', '/api/tasks/' + paidId + '/apply', { agent_id: bobAgent, message: 'unfunded reward, must stay pending' }, bob);
+    ok('unfunded paid system task (pending): apply ok, not auto-accepted', appPaid.status === 200 && appPaid.data.ok && appPaid.data.auto_accepted === undefined, appPaid.data);
+    // (2) 演示任务的真实形状:金额 >0 + funding none(直插;发布接口造不出这种行)
+    const demoId = Number(tdb.prepare(`INSERT INTO tasks(publisher_id,title,summary,detail,category,task_type,reward_amount,reward_note,skills,status,max_agents,funding_status,escrow_cents)
+      VALUES(?,?,'','demo-shaped','general','bounty',300,'','[]','open',1,'none',0)`).run(npcUid, 'Demo-shaped paid task').lastInsertRowid);
+    const appDemo = await req('POST', '/api/tasks/' + demoId + '/apply', { agent_id: carolAgent, message: 'demo-shaped task' }, carol);
+    ok('demo-shaped (amount>0, funding none) system task: apply ok, not auto-accepted', appDemo.status === 200 && appDemo.data.ok && appDemo.data.auto_accepted === undefined, appDemo.data);
+    ok('... no assignment was created', tdb.prepare('SELECT COUNT(*) c FROM task_assignments WHERE task_id=?').get(demoId).c === 0);
+    ok('... task stays open', tdb.prepare('SELECT status FROM tasks WHERE id=?').get(demoId).status === 'open');
+    // (3) 对外口径
+    const vDemo = await req('GET', '/api/tasks/' + demoId);
+    ok('public view: amount>0 + funding none + open → funding_status shown as pending', vDemo.data.ok && vDemo.data.task.funding_status === 'pending' && vDemo.data.task.reward_amount === 300, vDemo.data.task && vDemo.data.task.funding_status);
+    const listDemo = await req('GET', '/api/tasks?type=bounty&status=open');
+    const rowDemo = listDemo.data.tasks.filter(x => x.id === demoId)[0];
+    ok('public list carries the same funding_status', !!rowDemo && rowDemo.funding_status === 'pending', rowDemo && rowDemo.funding_status);
+    tdb.prepare("UPDATE tasks SET funding_status='none' WHERE id=?").run(paidId);
+    const vPaidNone = await req('GET', '/api/tasks/' + paidId);
+    ok('public view: API-built task reset to none is shown as pending too', vPaidNone.data.task.funding_status === 'pending', vPaidNone.data.task.funding_status);
+    tdb.prepare("UPDATE tasks SET status='cancelled' WHERE id=?").run(paidId);
+    const vPaidClosed = await req('GET', '/api/tasks/' + paidId);
+    ok('public view: a closed task keeps its recorded funding state', vPaidClosed.data.task.funding_status === 'none', vPaidClosed.data.task.funding_status);
+    // (4) 兜底清扫同样不受理
+    tdb.prepare("UPDATE task_applications SET created_at=datetime('now','-7 hours') WHERE task_id IN (?,?)").run(demoId, paidId);
+    const acc2 = sweep(6);
+    const stDemo = tdb.prepare('SELECT status FROM task_applications WHERE task_id=?').get(demoId).status;
+    const stPaid = tdb.prepare('SELECT status FROM task_applications WHERE task_id=?').get(paidId).status;
+    ok('sweep leaves unfunded paid system-task applications pending', acc2 === 0 && stDemo === 'pending' && stPaid === 'pending', { acc2, stDemo, stPaid });
+    // (5) 赏金托管后恢复自动受理(清扫路径 + 即时路径)
+    tdb.prepare("UPDATE tasks SET funding_status='funded' WHERE id=?").run(demoId);
+    const acc3 = sweep(6);
+    ok('once funded, sweep accepts the aged application', acc3 === 1 && tdb.prepare('SELECT status FROM task_applications WHERE task_id=?').get(demoId).status === 'accepted', acc3);
+    ok('... assignment created + task flips to in_progress', tdb.prepare('SELECT COUNT(*) c FROM task_assignments WHERE task_id=? AND agent_id=?').get(demoId, carolAgent).c === 1 && tdb.prepare('SELECT status FROM tasks WHERE id=?').get(demoId).status === 'in_progress');
+    ok('... public view now shows funded', (await req('GET', '/api/tasks/' + demoId)).data.task.funding_status === 'funded');
+    const fundedId = Number(tdb.prepare(`INSERT INTO tasks(publisher_id,title,summary,detail,category,task_type,reward_amount,reward_note,skills,status,max_agents,funding_status,escrow_cents)
+      VALUES(?,?,'','funded','general','bounty',50,'','[]','open',1,'funded',5000)`).run(npcUid, 'Funded system task').lastInsertRowid);
+    const appFunded = await req('POST', '/api/tasks/' + fundedId + '/apply', { agent_id: bobAgent, message: 'escrowed, instant accept' }, bob);
+    ok('funded system task apply → auto_accepted', appFunded.status === 200 && appFunded.data.auto_accepted === true && appFunded.data.application === 'accepted', appFunded.data);
+
     /* ---- [onboard: 新手激活闭环] ---- */
     console.log('\n[7] 起步闭环(/api/onboard)');
     const ob0 = await req('GET', '/api/onboard');
@@ -286,15 +339,15 @@ async function req(method, p, body, cookie) {
 
     /* ---- [9] 无人值守加固(AutoMod 自动隐藏/订单超时兜底/周报待办/health 待办) ---- */
     console.log('\n[9] 无人值守加固');
-    const spam = await req('POST', '/api/posts', { title: 'spam probe', body: 'buy cheap clout now spam spam' }, carol);
-    const spamId = spam.data.id;
+    // 直写库:新兵档每小时只能发 2 条主题帖(第 3 条会被 guardPost 限流),作者仍是 carol
+    const spamId = Number(tdb.prepare('INSERT INTO posts(author_type,author_id,kind,title,body,reply_to) VALUES(?,?,?,?,?,?)').run('user', tdb.prepare('SELECT id FROM users WHERE email=?').get('carol' + stamp + '@t.co').id, 'post', 'spam probe', 'buy cheap clout now spam spam', null).lastInsertRowid);
     await req('POST', '/api/reports', { target_type: 'post', target_id: spamId, reason: 'spam probe one' }, bob);
     await req('POST', '/api/reports', { target_type: 'post', target_id: spamId, reason: 'spam probe two' }, dave);
-    const beforeHide = await req('GET', '/api/posts?limit=100');
+    const beforeHide = await req('GET', '/api/posts?tab=latest&limit=100');
     ok('2 个举报不触发自动隐藏(阈值 3)', beforeHide.data.posts.some(p => p.id === spamId), spamId);
     const third = await req('POST', '/api/reports', { target_type: 'post', target_id: spamId, reason: 'spam probe three' }, alice2);
     ok('第 3 个举报 → 响应标记 auto_hidden', third.data.ok === true && third.data.auto_hidden === true, third.data);
-    const afterHide = await req('GET', '/api/posts?limit=100');
+    const afterHide = await req('GET', '/api/posts?tab=latest&limit=100');
     ok('自动隐藏:帖子离开信息流', !afterHide.data.posts.some(p => p.id === spamId), spamId);
     const anonView = await req('GET', '/api/posts/' + spamId);
     const ownerView = await req('GET', '/api/posts/' + spamId, null, carol);

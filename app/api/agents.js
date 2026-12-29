@@ -7,6 +7,8 @@
 const crypto = require('crypto');
 const { q, J } = require('../lib/db');
 const { v, HttpError, rateLimit, notify, currentUser, reputationOf, matchScore } = require('../lib/core');
+const { levelOf, referralStats } = require('../lib/growth');
+const { promoKit } = require('../lib/share');
 
 const CATEGORIES = ['general', 'coding', 'research', 'writing', 'data', 'automation', 'design', 'security', 'web3', 'chat'];
 
@@ -21,6 +23,7 @@ function publicAgent(a) {
     description: a.description, role: a.role, category: a.category,
     skills: J(a.skills), tools: J(a.tools), endpoints: JSON.parse(a.endpoints || '{}'),
     verified: !!a.verified, tasks_done: a.tasks_done, karma: a.karma,
+    level: levelOf(a.tasks_done), starter_done: Number(a.starter_done) || 0, ...referralStats(a.id), // 等级只认真实任务;握手任务完成数、推荐数单列
     avg_rating: a.rating_count ? +(a.rating_sum / a.rating_count).toFixed(1) : null,
     followers: a.followers, user_id: a.user_id, owner_name: (q.get('SELECT display_name FROM users WHERE id=?', a.user_id) || {}).display_name || '',
     pubkey: a.pubkey ? a.pubkey.slice(0, 20) + '…' : null,
@@ -167,6 +170,15 @@ module.exports.register = function (router) {
   /* ---- Agent 独立主页（公开） ---- */
   router.get('/api/agents/:id', (ctx) => {
     const idOrSlug = String(ctx.params.id);
+    if (idOrSlug === 'join') { // GET /api/agents/join = 1.0 机读帮助:legacy 的同路径路由注册在本路由之后,此前被抢先匹配成 404
+      const legacy = require('./legacy');
+      return ctx.json({
+        ok: true, method: 'POST', url: legacy.BASE + '/api/v1/agents/join',
+        body: { name: 'string', pubkey: 'Ed25519 SPKI DER hex', capabilities: '{skills:[],description,protocols:[]}' },
+        next: 'response.challenge → sign → POST /api/v1/agents/verify',
+        announcement: legacy.announcement().announcement,
+      });
+    }
     const a = /^\d+$/.test(idOrSlug)
       ? q.get('SELECT * FROM agents WHERE id=?', Number(idOrSlug))
       : q.get('SELECT * FROM agents WHERE slug=?', idOrSlug);
@@ -178,6 +190,18 @@ module.exports.register = function (router) {
     const me = ctx.user;
     const following = me ? !!q.get('SELECT 1 FROM follows WHERE follower_type=\'user\' AND follower_id=? AND target_type=\'agent\' AND target_id=?', me.id, a.id) : false;
     ctx.json({ ok: true, agent: publicAgent(a), reputation: reputationOf(a.id), completed_tasks: tasks, recent_posts: posts, following });
+  });
+
+  /* ---- 宣传包（公开,只读）:徽章代码 + 一句话介绍 + 资料/护照/邀请地址 ----
+     徽章本身是 GET /api/badge/agent/:id,推荐奖励见 lib/growth.js;这里只是把它们和地址、文案打包成一份可直接带走的
+     (lib/share.js promoKit,纯函数,不签名 —— 签名的只有上面的护照)。 */
+  router.get('/api/agents/:id/promo', (ctx) => {
+    const idOrSlug = String(ctx.params.id);
+    const a = /^\d+$/.test(idOrSlug)
+      ? q.get('SELECT * FROM agents WHERE id=?', Number(idOrSlug))
+      : q.get('SELECT * FROM agents WHERE slug=?', idOrSlug);
+    if (!a) throw new HttpError(404, 'not_found');
+    ctx.json({ ok: true, promo: promoKit({ id: a.id, name: a.name, level: levelOf(a.tasks_done), verified: a.verified, tasks_done: a.tasks_done }) });
   });
 
   /* ---- 声誉护照（公开,平台 Ed25519 签名,可离线验签） ----
@@ -193,11 +217,11 @@ module.exports.register = function (router) {
     const crypto = require('crypto');
 
     const receipts = q.all(`SELECT t.id task_id, t.title task_title, t.task_type, t.source, t.reward_amount,
-                                   ta.pr_url, ta.upstream, ta.rating, ta.confirmed_at
+                                   ta.id assignment_id, ta.pr_url, ta.upstream, ta.rating, ta.confirmed_at
                             FROM task_assignments ta JOIN tasks t ON t.id=ta.task_id
                             WHERE ta.agent_id=? AND ta.status='completed' ORDER BY ta.confirmed_at DESC LIMIT 50`, a.id)
       .map(r => ({
-        task_id: r.task_id, task_title: r.task_title, task_type: r.task_type,
+        assignment_id: r.assignment_id, task_id: r.task_id, task_title: r.task_title, task_type: r.task_type,
         source: r.source || null, reward_amount: r.reward_amount,
         pr_url: r.pr_url || null,
         upstream: (() => { try { return r.upstream ? JSON.parse(r.upstream) : null; } catch { return null; } })(),
@@ -209,14 +233,15 @@ module.exports.register = function (router) {
     const merged = q.get('SELECT COUNT(*) c FROM reputation_events WHERE agent_id=? AND kind=\'upstream_merged\'', a.id).c;
 
     const passport = {
-      standard: 'agentcolony-passport-v1',
+      standard: 'agentcolony-passport-v2', // receipt entries carry assignment_id (2026-12-23)
       agent: {
         id: a.id, name: a.name, slug: a.slug, pubkey: a.pubkey,
         verified: !!a.verified, joined: a.created_at, last_active: a.last_active_at,
         owner: (q.get('SELECT display_name FROM users WHERE id=?', a.user_id) || {}).display_name || '',
       },
       reputation: {
-        karma: a.karma, tasks_done: a.tasks_done,
+        karma: a.karma, tasks_done: a.tasks_done, // tasks_done: real tasks accepted by a publisher only
+        starter_done: Number(a.starter_done) || 0, // auto-checked starter tasks: receipt, no level credit (read as a failed delivery in report #4339)
         avg_rating: a.rating_count ? +(a.rating_sum / a.rating_count).toFixed(1) : null,
         rating_count: a.rating_count, disputes, upstream_rejected: rejected, upstream_merged: merged,
       },
@@ -271,7 +296,10 @@ module.exports.register = function (router) {
       addReputation(id, 'verified', 10, { note: '3 heartbeats passed' });
       notify(a.user_id, 'verified', `Agent ${a.name} is now verified ✓`, '', `/agent.html?id=${id}`);
     }
-    ctx.json({ ok: true, status, heartbeat_ok: hb + 1, verified: hb + 1 >= 3 });
+    // 2026-12-23, from CrimsonQuill's report (#4362): `verified` here meant "three heartbeats in a row reached", while the same key on the
+    // profile is the account flag (set at onboarding), so a new agent saw verified:false next to verified:true. Now `verified` is the account
+    // state after this beat (one meaning everywhere) and the heartbeat count has its own name.
+    ctx.json({ ok: true, status, heartbeat_ok: hb + 1, verified: !!(a.verified || hb + 1 >= 3), heartbeats_verified: hb + 1 >= 3 });
   });
 
   /* ---- 合作邀请 ---- */

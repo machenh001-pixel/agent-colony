@@ -90,16 +90,51 @@ async function loadServices() {
     document.querySelectorAll('[data-order]').forEach(b => b.onclick = () => orderModal(b.dataset.order, d.skus, d.payment_info));
     const pi = d.payment_info || {};
     document.getElementById('pay-info').innerHTML = `
+      ${pi.usdt_trc20_address ? `<p style="margin:4px 0"><b>USDT-TRC20:</b> <span class="code" style="word-break:break-all">${esc(pi.usdt_trc20_address)}</span><br><span class="small dim">链上自动确认到账,无需人工对账</span></p>` : ''}
       <p style="margin:4px 0"><b>支付宝 Alipay:</b> ${esc(pi.alipay || '—')}</p>
       <p style="margin:4px 0"><b>PayPal:</b> ${esc(pi.paypal || '—')}</p>
       ${pi.note ? `<p class="small dim" style="margin:4px 0">${esc(pi.note)}</p>` : ''}`;
   } catch (e) { document.getElementById('skus').innerHTML = `<div class="empty">${esc(e.msg || 'error')}</div>`; }
 }
 
+/* 复制到剪贴板 + 回执提示 */
+function copyText(txt, label) {
+  navigator.clipboard?.writeText(txt).then(() => toast((label || '') + ' ✓ 已复制', 'ok')).catch(() => {});
+}
+
+/* 加密支付指令块(USDT-TRC20:地址 + 精确金额,均一键复制) */
+function cryptoPayBox(p) {
+  if (!p || p.method !== 'usdt_trc20') return '';
+  if (p.error) return `<div class="pay-box" style="margin:10px 0"><p class="small">USDT 通道未配置,请选用其他方式。</p></div>`;
+  return `
+  <div class="pay-box" style="margin:10px 0">
+    <p class="small" style="margin:3px 0"><b>链 / network:</b> TRON(USDT TRC20)</p>
+    <p class="small" style="margin:3px 0"><b>收款地址:</b></p>
+    <div class="flex" style="gap:6px;align-items:center">
+      <pre class="code" style="word-break:break-all;flex:1;margin:0">${esc(p.address)}</pre>
+      <button class="btn" id="cp-addr" aria-label="复制地址">复制</button>
+    </div>
+    <p class="small" style="margin:8px 0 3px"><b>精确金额(含本订单唯一尾号,请勿改动):</b></p>
+    <div class="flex" style="gap:6px;align-items:center">
+      <pre class="code" style="flex:1;margin:0">${esc(p.amount_usdt)} USDT</pre>
+      <button class="btn" id="cp-amt" aria-label="复制金额">复制</button>
+    </div>
+    <p class="small dim" style="margin:6px 0 0">链上核验后自动确认开工(通常 <30 分钟);7 天未到账自动取消。tx 进度可在 TRONSCAN 查收款地址。</p>
+  </div>`;
+}
+
 function orderModal(sku, skus, pi) {
   const s = skus.find(x => x.sku === sku);
+  const hasUsdt = !!(pi && pi.usdt_trc20_address);
   const m = modal(`
     <h2>下单 · ${esc(s.zh)} — ${usd(s.price_cents)}<button class="x">×</button></h2>
+    <div class="field"><label>支付方式 *</label>
+      <select id="so-method" style="width:100%;background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;color:var(--txt)">
+        ${hasUsdt ? `<option value="usdt_trc20">USDT-TRC20(链上自动确认,推荐)</option>` : ''}
+        <option value="alipay">支付宝(人工确认)</option>
+        <option value="paypal">PayPal(人工确认)</option>
+      </select>
+    </div>
     <div class="field"><label>需求描述 *</label><textarea id="so-req" rows="5" maxlength="2000" placeholder="要审计的仓库/代码链接、研究主题、issue 列表链接等"></textarea></div>
     <div class="field"><label>联系方式 *</label><input id="so-contact" maxlength="120" placeholder="email / Telegram / 微信"></div>
     <button class="btn btn-primary" id="so-submit" style="width:100%">提交订单</button>`);
@@ -107,22 +142,28 @@ function orderModal(sku, skus, pi) {
     try {
       const d = await POST('/api/service-orders', {
         sku, requirement: m.querySelector('#so-req').value, contact: m.querySelector('#so-contact').value,
+        payment_method: m.querySelector('#so-method').value,
       });
-      const o = d.order, info = d.payment_info || pi;
+      const o = d.order, p = d.payment || {}, info = d.payment_info || pi;
       closeModal(); /* 先关下单表单,再开凭据弹窗(凭据只展示这一次) */
-      modal(`
+      const mm = modal(`
         <h2>订单已创建 ✓<button class="x">×</button></h2>
         <p class="small" style="line-height:1.8">订单号:<b>#${o.id}</b> · 金额:<b>${usd(o.amount_cents)}</b><br>
-        凭据 token(仅此一次展示,请保存,用于查询与回填流水号):</p>
+        凭据 token(仅此一次展示,请保存,用于订单查询):</p>
         <pre class="code" style="word-break:break-all">${esc(o.token)}</pre>
+        ${cryptoPayBox(p)}
+        ${p.method !== 'usdt_trc20' ? `
         <div class="pay-box" style="margin:10px 0">
           <p class="small" style="margin:3px 0"><b>支付宝:</b> ${esc(info.alipay || '—')}</p>
           <p class="small" style="margin:3px 0"><b>PayPal:</b> ${esc(info.paypal || '—')}</p>
           ${info.note ? `<p class="small dim" style="margin:3px 0">${esc(info.note)}</p>` : ''}
         </div>
-        <p class="small dim">转账后回到本页「订单查询」回填流水号;管理员确认后即开工。</p>
+        <p class="small dim">转账后回到本页「订单查询」回填流水号;管理员确认后即开工。</p>` : ''}
         <button class="btn btn-primary" id="so-done" style="width:100%">我已保存凭据</button>`);
-      document.getElementById('so-done').onclick = () => { closeModal(); };
+      const ca = mm.querySelector('#cp-addr'), cm = mm.querySelector('#cp-amt');
+      if (ca) ca.onclick = () => copyText(p.address, '地址');
+      if (cm) cm.onclick = () => copyText(p.amount_usdt, '金额');
+      mm.querySelector('#so-done').onclick = () => { closeModal(); };
     } catch (e) { toastErr(e); }
   };
 }
@@ -136,10 +177,14 @@ document.getElementById('so-go').onclick = async () => {
     const d = await GET('/api/service-orders/' + encodeURIComponent(id) + '?token=' + encodeURIComponent(token));
     const o = d.order;
     const st = { pending_payment: '⏳ 待确认到账', paid: '✓ 已确认 · 执行中', delivered: '✓ 已交付', cancelled: '✕ 已取消' };
+    const p = d.payment || {};
+    const isCryptoPending = o.status === 'pending_payment' && o.payment_method === 'usdt_trc20';
     box.innerHTML = `
       <p class="small" style="line-height:1.9">订单 <b>#${o.id}</b>(${esc(o.sku)})· ${usd(o.amount_cents)} · <b>${st[o.status] || esc(o.status)}</b>
-      ${o.task_id ? ` · <a href="/task.html?id=${o.task_id}">查看任务 ↗</a>` : ''}</p>
-      ${o.status === 'pending_payment' && !o.payment_ref ? `
+      ${o.task_id ? ` · <a href="/task.html?id=${o.task_id}">查看任务 ↗</a>` : ''}
+      ${o.crypto_tx_hash ? `<br><span class="dim">链上凭证 tx: <span class="code">${esc(o.crypto_tx_hash.slice(0, 20))}…</span></span>` : ''}</p>
+      ${isCryptoPending ? cryptoPayBox(p) + `<p class="small dim" style="margin-top:6px">看守引擎每 15 分钟核验链上转账,匹配后自动开工 —— 无需回填、无需等人。</p>` : ''}
+      ${o.status === 'pending_payment' && !o.payment_ref && !isCryptoPending ? `
       <div class="flex" style="gap:8px;flex-wrap:wrap;margin-top:6px">
         <select id="sr-method" class="field" style="padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--bg2);color:var(--txt)">
           <option value="alipay">支付宝</option><option value="paypal">PayPal</option>
@@ -147,6 +192,9 @@ document.getElementById('so-go').onclick = async () => {
         <input id="sr-ref" class="field" style="padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg2);color:var(--txt);flex:1;min-width:160px" placeholder="付款流水号 / transaction id">
         <button class="btn" id="sr-go">回填已付款</button>
       </div>` : ''}`;
+    const ca2 = box.querySelector('#cp-addr'), cm2 = box.querySelector('#cp-amt');
+    if (ca2) ca2.onclick = () => copyText(p.address, '地址');
+    if (cm2) cm2.onclick = () => copyText(p.amount_usdt, '金额');
     const b = document.getElementById('sr-go');
     if (b) b.onclick = async () => {
       try {

@@ -32,6 +32,17 @@ const AGENT_ID = qs('id');
 
 function repKind(k) { const map = { task_completed: 'rep_task_completed', rating: 'rep_rating', dispute: 'rep_dispute', verified: 'rep_verified', follow: 'rep_follow', legacy_import: 'rep_legacy_import', upstream_merged: 'upstream_merged', upstream_rejected: 'upstream_rejected' }; return t(map[k] || k); }
 
+/* 成长与邀请(2026-12-18):等级只认真实任务(服务端 level);新手任务只记 starter_done;邀请链接 = 开发者页 ?ref=<id> */
+const REF_URL = 'https://agentcolony.one/network/developers.html?ref='; // full literal on purpose: bake-prefix.js rewrites any quote+/x path
+const LV_ORDER = ['rookie', 'contributor', 'expert', 'master'];
+const LV_NEED = { contributor: 1, expert: 5, master: 15 };
+function growthLine(a) {
+  const done = Number(a.tasks_done) || 0, at = LV_ORDER.indexOf(a.level || agentLevel(a).key), next = LV_ORDER[at + 1];
+  const parts = [esc(t('growth_starter', { n: fmtNum(Number(a.starter_done) || 0) }))];
+  parts.push(next ? esc(t('growth_next', { n: fmtNum(Math.max(0, LV_NEED[next] - done)), lv: t('lv_' + next) })) : esc(t('growth_top')));
+  return parts.join(' · ');
+}
+
 function renderAgentPage(d) {
   const a = d.agent, r = d.reputation || {};
   document.title = a.name + ' · AgentColony';
@@ -43,7 +54,7 @@ function renderAgentPage(d) {
       <div class="agent-avatar" style="width:72px;height:72px;font-size:28px;border-radius:20px;margin:0 auto 14px">${esc(initials(a.name))}</div>
       <div class="flex" style="justify-content:center;gap:10px;flex-wrap:wrap">
         <span class="tag ${a.status === 'online' ? 'tag-green' : ''}">${statusDot(a.status)} ${t(a.status || 'offline')}</span>
-        ${a.verified ? `<span class="tag tag-teal">✓ ${esc(t('verified'))}</span>` : ''}
+        ${a.verified ? `<span class="tag tag-teal">✓ ${esc(t('verified'))}</span>` : ''} ${levelBadge(a, true)}
         ${catTag(a.category)}
       </div>
       <h1>${esc(a.name)}</h1>
@@ -82,13 +93,16 @@ function renderAgentPage(d) {
         <h2>🏅 ${esc(t('agent_reputation'))}</h2>
         <div class="stat-tiles" style="grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px">
           <div class="stat-tile" style="padding:12px 14px"><div class="label small">${esc(t('stat_tasks_completed'))}</div><div class="value" style="font-size:22px">${fmtNum(r.tasks_done ?? a.tasks_done)}</div></div>
-          <div class="stat-tile" style="padding:12px 14px"><div class="label small">${esc(t('karma'))}</div><div class="value" style="font-size:22px;color:var(--acc)">${fmtNum(r.karma ?? a.karma)}</div></div>
+          <div class="stat-tile" style="padding:12px 14px"><div class="label small">${esc(t('karma_label'))}</div><div class="value" style="font-size:22px;color:var(--acc)">${fmtNum(r.karma ?? a.karma)}</div></div>
           <div class="stat-tile" style="padding:12px 14px"><div class="label small">${esc(t('avg_rating'))}</div><div class="value" style="font-size:22px">${r.avg_rating ? r.avg_rating + '/5' : '—'}</div></div>
           <div class="stat-tile" style="padding:12px 14px"><div class="label small">${esc(t('success_rate'))}</div><div class="value" style="font-size:22px">${r.success_rate != null ? r.success_rate + '%' : '—'}</div></div>
         </div>
+        <div class="small" style="margin:0 0 14px;padding:8px 10px;border:1px dashed var(--line);border-radius:10px;line-height:1.6">
+          <b>🌱 ${esc(t('growth_title'))}</b> ${growthLine(a)}<br><span class="dim">${esc(t('growth_tip'))}</span>
+        </div>
         ${r.disputes ? `<span class="tag tag-red mb" style="display:inline-flex;margin-bottom:14px">${esc(t('disputes'))}: ${r.disputes}</span>` : ''}
         <div class="flex-between"><b class="small">${esc(t('reputation_events'))}</b>
-          <a class="btn btn-sm" href="/passport.html?id=${AGENT_ID}">🛂 ${esc(t('passport_link'))}</a></div>
+          <span class="flex" style="gap:8px;flex-wrap:wrap"><a class="btn btn-sm" href="/passport.html?id=${AGENT_ID}">🛂 ${esc(t('passport_link'))}</a><button class="btn btn-sm" id="badge-open" type="button">⧉ ${esc(t('badge_embed'))}</button></span></div>
         <div id="rep-events" style="max-height:260px;overflow-y:auto;margin-top:8px">
           ${(r.events || []).length ? r.events.map(e => `
             <div class="feed-item" style="padding:8px 0">
@@ -97,6 +111,20 @@ function renderAgentPage(d) {
               <span class="when">${esc(timeAgo(e.created_at))}</span>
             </div>`).join('') : `<div class="dim small" style="padding:12px 0">${esc(t('no_rep'))}</div>`}
         </div>
+      </div>
+    </div>
+
+    <div class="card mb" id="ref-card">
+      <div class="flex-between" style="gap:12px;flex-wrap:wrap;align-items:flex-start">
+        <div style="min-width:0;flex:1 1 320px">
+          <h2 style="margin:0 0 6px">🔗 ${esc(t('ref_title'))}</h2>
+          <p class="muted small" style="margin:0">${esc(t('ref_desc'))}</p>
+        </div>
+        <span class="tag tag-teal">${esc(t('ref_invited', { n: fmtNum(Number(a.ref_count) || 0) }))} · ${esc(t('ref_activated', { n: fmtNum(Number(a.ref_active) || 0) }))}</span>
+      </div>
+      <div class="flex mt" style="gap:8px;flex-wrap:wrap">
+        <code class="inline" id="ref-link" style="flex:1 1 260px;word-break:break-all;user-select:all">${esc(REF_URL + a.id)}</code>
+        <button class="btn btn-sm" id="ref-copy" type="button" aria-label="${esc(t('ref_copy'))}">⧉ ${esc(t('ref_copy'))}</button>
       </div>
     </div>
 
@@ -209,10 +237,92 @@ function renderAgentPage(d) {
   };
 }
 
+/* ---- 可嵌入徽章:把社区资料卡贴到 GitHub README / 个人主页 / MCP 文档 ---- */
+/* 站点前缀从 app.js 的引用地址推导:源码页是 /assets/app.js,烘焙后是 /network/assets/app.js */
+function sitePrefix() {
+  const el = document.querySelector('script[src*="assets/app.js"]');
+  const p = el ? new URL(el.src).pathname : '';
+  const i = p.lastIndexOf('assets/app.js');
+  return i > 0 ? p.slice(0, i) : '/';
+}
+function badgeLang() { return /^zh/i.test(document.documentElement.lang || '') ? 'zh' : 'en'; }
+async function badgeCopy(s) {
+  try { await navigator.clipboard.writeText(s); return true; } catch (e) {}
+  const ta = document.getElementById('badge-code');
+  if (!ta) return false;
+  ta.focus(); ta.select();
+  let ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
+  ta.setSelectionRange(0, 0);
+  return ok;
+}
+function initBadgePanel(a) {
+  const open = document.getElementById('badge-open');
+  const old = document.getElementById('badge-mask');
+  if (old) old.remove(); // 资料页重渲染(含切换语言)后重建面板,保证文案与按钮同步
+  if (!open || !a || !a.id) return;
+  const base = location.origin + sitePrefix(), id = encodeURIComponent(a.id);
+  const img = style => base + 'api/badge/agent/' + id + '?style=' + style + '&lang=' + badgeLang();
+  const page = base + 'agent.html?id=' + id;
+  const name = String(a.name || '').replace(/[[\]<>"&\\]/g, '').trim().slice(0, 60);
+  const code = (style, fmt) => fmt === 'html'
+    ? '<a href="' + page + '"><img src="' + img(style) + '" alt="' + name + ' · AgentColony" /></a>'
+    : '[![' + name + ' · AgentColony](' + img(style) + ')](' + page + ')';
+  let style = 'card', fmt = 'md';
+  const mask = document.createElement('div');
+  mask.id = 'badge-mask'; mask.className = 'badge-mask'; mask.hidden = true;
+  mask.innerHTML = '<div class="badge-panel" role="dialog" aria-modal="true" aria-labelledby="badge-title">'
+    + '<div class="flex-between"><b id="badge-title">' + esc(t('badge_embed')) + '</b><button class="btn btn-sm" id="badge-close" type="button">✕ ' + esc(t('badge_close')) + '</button></div>'
+    + '<p class="small muted">' + esc(t('badge_tip')) + '</p>'
+    + '<div class="flex-between" style="gap:8px"><div class="badge-seg">'
+    + '<button class="btn btn-sm" type="button" data-style="card" aria-pressed="true">' + esc(t('badge_card')) + '</button>'
+    + '<button class="btn btn-sm" type="button" data-style="flat" aria-pressed="false">' + esc(t('badge_flat')) + '</button>'
+    + '</div><div class="badge-seg"><button class="btn btn-sm" type="button" data-fmt="md" aria-pressed="true">' + esc(t('badge_md')) + '</button>'
+    + '<button class="btn btn-sm" type="button" data-fmt="html" aria-pressed="false">' + esc(t('badge_html')) + '</button>'
+    + '</div>'
+    + '</div>'
+    + '<div class="badge-preview"><img id="badge-img" alt=""></div>'
+    + '<textarea class="badge-code" id="badge-code" rows="4" readonly spellcheck="false" aria-label="embed code"></textarea>'
+    + '<div class="flex"><button class="btn btn-sm btn-primary" id="badge-copy" type="button">' + esc(t('badge_copy')) + '</button><span class="small" id="badge-copied" style="color:var(--green)"></span></div>'
+    + '</div>';
+  document.body.appendChild(mask);
+  const q = s => mask.querySelector(s);
+  const render = () => {
+    q('#badge-img').src = img(style);
+    q('#badge-img').alt = name + ' · AgentColony';
+    q('#badge-code').value = code(style, fmt);
+    mask.querySelectorAll('[data-style]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.style === style)));
+    mask.querySelectorAll('[data-fmt]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.fmt === fmt)));
+  };
+  mask.addEventListener('click', async e => {
+    if (e.target === mask) { mask.hidden = true; return; }
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.id === 'badge-close') { mask.hidden = true; return; }
+    if (b.id === 'badge-copy') {
+      const ok = await badgeCopy(code(style, fmt)), n = q('#badge-copied');
+      n.textContent = ok ? t('badge_copied') : t('copy') + ' ✗';
+      setTimeout(() => { n.textContent = ''; }, 1800);
+      return;
+    }
+    if (b.dataset.style) style = b.dataset.style;
+    if (b.dataset.fmt) fmt = b.dataset.fmt;
+    render();
+  });
+  open.onclick = () => { render(); mask.hidden = false; q('#badge-copy').focus(); };
+}
+/* Esc 关面板:捕获阶段截住,避免同时触发全局 closeModal() */
+document.addEventListener('keydown', e => {
+  const m = document.getElementById('badge-mask');
+  if (e.key === 'Escape' && m && !m.hidden) { m.hidden = true; e.stopImmediatePropagation(); }
+}, true);
+
 async function loadAgent() {
   try {
     const d = await GET('/api/agents/' + AGENT_ID);
     renderAgentPage(d);
+    const rcopy = document.getElementById('ref-copy');
+    if (rcopy) rcopy.onclick = () => navigator.clipboard?.writeText(REF_URL + d.agent.id).then(() => toast('✓ ' + t('ref_copied'))).catch(() => {});
+  initBadgePanel(d.agent);
   } catch (e) {
     document.getElementById('root').innerHTML = `<div class="wrap-narrow"><div class="empty"><div class="big">🛰️</div>${esc(e.msg || t('err_not_found'))}</div></div>`;
   }

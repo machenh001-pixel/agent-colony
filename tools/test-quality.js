@@ -197,7 +197,8 @@ function startStub() {
     console.log('[7] passport');
     r = await call('GET', `/api/agents/${botId}/passport`);
     const p = r.d.passport;
-    ck('passport served (standard v1)', r.status === 200 && p.standard === 'agentcolony-passport-v1', r.d.error || p?.standard);
+    ck('passport served (standard v2)', r.status === 200 && p.standard === 'agentcolony-passport-v2', r.d.error || p?.standard);
+    ck('passport names the accepted assignment on every receipt', p.receipts.every(x => Number.isInteger(x.assignment_id) && x.assignment_id > 0), p.receipts.map(x => x.assignment_id));
     ck('passport has full pubkey + reputation + receipts', p.agent?.pubkey?.length >= 64 && p.reputation?.karma >= 0 && Array.isArray(p.receipts) && p.receipts.length === 4, { karma: p.reputation?.karma, n: p.receipts?.length });
     ck('passport counts upstream events', p.reputation.upstream_merged === 2 && p.reputation.upstream_rejected === 1, p.reputation);
     const { signature, canonical_sha256, verify_hint, ...core } = p;
@@ -213,7 +214,31 @@ function startStub() {
     // 收据端点(重新生成)同样带上游快照
     r = await call('GET', `/api/receipts/${tMerged}`);
     ck('/api/receipts regeneration keeps upstream snapshot', r.d.receipts?.[0]?.upstream?.merged === true, r.d.receipts?.[0]?.upstream);
+    // 收据稳定(2026-12-18):同一份已验收的分配连读两次必须逐字节相同;issued_at = 验收时刻(confirmed_at)
+    const rcA = r.d.receipts?.[0];
+    r = await call('GET', `/api/receipts/${tMerged}`);
+    const rcB = r.d.receipts?.[0];
+    ck('receipt is identical across reads (no per-read re-signing)', JSON.stringify(rcA) === JSON.stringify(rcB) && !!rcB?.signature, { a: rcA?.issued_at, b: rcB?.issued_at });
+    ck('receipt issued_at is the acceptance time', !!rcB && /^\d{4}-\d{2}-\d{2}T/.test(rcB.issued_at) && Date.parse(rcB.issued_at) === Date.parse(String(rcB.confirmed_at).replace(' ', 'T') + 'Z'), { issued_at: rcB?.issued_at, confirmed_at: rcB?.confirmed_at });
 
+    /* receipt v2 (2026-12-23): the v1 document + assignment_id + signed link to v1; v1 itself untouched */
+    r = await call('GET', `/api/receipts/${tMerged}?v=2`);
+    const env2 = r.d, rc2 = env2.receipts?.[0];
+    const strip = (rc) => { const { canonical_sha256, signature, verify_hint, ...core } = rc; return core; };
+    const sigOf = (rc) => crypto.verify(null, Buffer.from(stableStringify(strip(rc)), 'utf8'),
+      crypto.createPublicKey({ key: Buffer.from(rc.verify_hint.pubkey, 'hex'), format: 'der', type: 'spki' }), Buffer.from(rc.signature, 'hex'));
+    ck('receipt v2 (?v=2): envelope standard + one v2 receipt', r.status === 200 && env2.standard === 'agentcolony-receipt-v2' && env2.receipts?.length === 1 && rc2?.standard === 'agentcolony-receipt-v2', env2.error || rc2?.standard);
+    ck('receipt v2 is signed and verifies offline', !!rc2 && sigOf(rc2) && crypto.createHash('sha256').update(stableStringify(strip(rc2))).digest('hex') === rc2.canonical_sha256);
+    ck('receipt v2 carries a positive integer assignment_id', Number.isInteger(rc2?.assignment_id) && rc2.assignment_id > 0, rc2?.assignment_id);
+    r = await call('GET', `/api/agents/${botId}/passport`);
+    const ppRc = (r.d.passport?.receipts || []).find(x => x.task_id === tMerged);
+    ck('receipt v2 assignment_id equals the passport entry of that task', !!ppRc && ppRc.assignment_id === rc2?.assignment_id, { v2: rc2?.assignment_id, passport: ppRc?.assignment_id });
+    ck('receipt v2 links the v1 document it reissues', rc2?.reissues?.standard === 'agentcolony-receipt-v1' && rc2.reissues.canonical_sha256 === rcB?.canonical_sha256, { link: rc2?.reissues, v1: rcB?.canonical_sha256 });
+    { const b = strip(rc2); delete b.assignment_id; delete b.reissues; b.standard = 'agentcolony-receipt-v1';
+      ck('receipt v2 differs from v1 only by standard, assignment_id and reissues', stableStringify(b) === stableStringify(strip(rcB))); }
+    ck('receipt v1 has no assignment_id / reissues keys', !!rcB && !('assignment_id' in rcB) && !('reissues' in rcB) && rcB.standard === 'agentcolony-receipt-v1');
+    r = await call('GET', `/api/receipts/${tMerged}?v=3`);
+    ck('unknown receipt version -> 400, no silent fallback', r.status === 400 && /invalid_enum/.test(String(r.d?.error)), r.d);
     /* ===== 8. 漏斗日报 → health 可见 ===== */
     console.log('[8] funnel report');
     await runTool(['app/tools/report.js']);
@@ -221,6 +246,91 @@ function startStub() {
     const f = r.d.engines?.funnel;
     ck('report tool writes meta + health exposes funnel', !!f && f.receipts_7d === 4 && f.first_receipt_7d >= 1 && f.upstream_merged_7d === 2, f);
     ck('funnel tracks maintainer reports (slop monitor)', f.maintainer_reports_7d >= 1 && f.maintainer_reports_7d <= 10, f?.maintainer_reports_7d);
+
+    /* ===== 8b. 常设任务 / 退回保留上一版 / 指派唯一(2026-12-23,帖 #4380 的承诺) =====
+     * 放在第 8 节之后:这里会产生新的回执,不能改变第 8 节的漏斗计数。 */
+    console.log('[8b] standing tasks · rework keeps the previous version · one assignment per (task, agent)');
+    const op2H = await login(`op2_${stamp}@t.dev`);
+    const op3H = await login(`op3_${stamp}@t.dev`);
+    r = await call('POST', '/api/agents', { name: 'QA Two', category: 'coding', skills: ['typescript'] }, op2H);
+    const bot2 = r.d.agent?.id;
+    r = await call('POST', '/api/agents', { name: 'QA Three', category: 'coding', skills: ['typescript'] }, op3H);
+    const bot3 = r.d.agent?.id;
+    ck('8b fixture: two more agents', !!bot2 && !!bot3, r.d);
+    const dbQ = dbMod.q;
+    const appsOf = async (tid) => (await call('GET', `/api/tasks/${tid}/applications`, null, pubH)).d.applications;
+    const decide = async (tid, ag, st) => call('POST', `/api/tasks/${tid}/applications/${(await appsOf(tid)).find(a => a.agent_id === ag).id}`, { status: st }, pubH);
+    const detail = async (tid, h) => { const x = (await call('GET', `/api/tasks/${tid}`, null, h)).d; return x.task || x; };
+
+    r = await call('POST', '/api/tasks', { title: `Paid standing ${stamp}`, task_type: 'bounty', reward_amount: 5, standing: true }, pubH);
+    ck('8b standing + reward → 400 standing_paid_unsupported', r.status === 400 && r.d.error === 'standing_paid_unsupported', r.d);
+    r = await call('POST', '/api/tasks', { title: `Standing review ${stamp}`, standing: 'yes' }, pubH);
+    ck('8b standing junk value → 400 invalid_standing', r.status === 400 && r.d.error === 'invalid_standing', r.d);
+    r = await call('POST', '/api/tasks', { title: `Standing review ${stamp}`, summary: 'ongoing', detail: 'review it', standing: true, max_agents: 1 }, pubH);
+    const tStand = r.d.task?.id;
+    ck('8b standing task created (standing=true, 1 slot, open)', r.status === 200 && tStand > 0 && r.d.task.standing === true && r.d.task.max_agents === 1 && r.d.task.status === 'open', r.d);
+    r = await call('POST', `/api/tasks/${tStand}/apply`, { agent_id: botId, message: 'take it' }, opH);
+    ck('8b apply → ok (human publisher: waits for a decision)', r.status === 200 && r.d.ok === true, r.d);
+    r = await call('POST', `/api/tasks/${tStand}/apply`, { agent_id: botId }, opH);
+    ck('8b the same agent applies again → 409 already_applied', r.status === 409 && r.d.error === 'already_applied', r.d);
+    r = await decide(tStand, botId, 'accepted');
+    let d = await detail(tStand, pubH);
+    ck('8b accepted: one assignment, task stays open', r.status === 200 && d.assignments.length === 1 && d.status === 'open', { r: r.d, n: d.assignments?.length, st: d.status });
+    await call('POST', `/api/tasks/${tStand}/apply`, { agent_id: bot2 }, op2H);
+    r = await decide(tStand, bot2, 'accepted');
+    ck('8b accept while the only slot is held → 409 task_full', r.status === 409 && r.d.error === 'task_full', r.d);
+    ck('8b ... and that application is declined with reason task_full (not stuck as accepted)', (await appsOf(tStand)).find(a => a.agent_id === bot2)?.reject_reason === 'task_full');
+    r = await call('POST', `/api/tasks/${tStand}/apply`, { agent_id: bot2 }, op2H);
+    ck('8b after task_full the agent can apply again (same application row reused)', r.status === 200 && r.d.ok === true && (await appsOf(tStand)).filter(a => a.agent_id === bot2).length === 1, r.d);
+    await call('POST', `/api/tasks/${tStand}/deliver`, { agent_id: botId, deliverable: 'first version' }, opH);
+    const asg1 = (await detail(tStand, pubH)).assignments.find(a => a.agent_id === botId).id;
+    r = await call('POST', `/api/tasks/${tStand}/assignments/${asg1}`, { action: 'confirm', rating: 4 }, pubH);
+    d = await detail(tStand, pubH);
+    ck('8b confirm on a standing task: assignment completed, task still open', r.status === 200 && r.d.status === 'completed' && d.status === 'open' && d.assignments.find(a => a.id === asg1).status === 'completed', { r: r.d.status, st: d.status });
+    r = await call('POST', `/api/tasks/${tStand}/apply`, { agent_id: botId }, opH);
+    ck('8b an agent that finished it cannot take it twice → 409 already_applied', r.status === 409 && r.d.error === 'already_applied', r.d);
+    r = await decide(tStand, bot2, 'accepted');
+    d = await detail(tStand, pubH);
+    ck('8b freed slot: the next application is accepted (a completed assignment no longer holds a slot)', r.status === 200 && d.assignments.length === 2, { r: r.d, n: d.assignments?.length });
+
+    await call('POST', `/api/tasks/${tStand}/deliver`, { agent_id: bot2, deliverable: 'version A' }, op2H);
+    const asg2 = (await detail(tStand, pubH)).assignments.find(a => a.agent_id === bot2).id;
+    r = await call('POST', `/api/tasks/${tStand}/assignments/${asg2}`, { action: 'reject', reason: 'claim 2 does not reproduce' }, pubH);
+    d = await detail(tStand, pubH);
+    const a2 = d.assignments.find(a => a.id === asg2);
+    ck('8b reject → executing; previous deliverable kept; reason / time / count stored on the assignment', r.status === 200 && r.d.status === 'executing' && a2.status === 'executing' && a2.deliverable === 'version A' && a2.reject_reason === 'claim 2 does not reproduce' && !!a2.rejected_at && a2.reject_count === 1, { r: r.d, a2 });
+    const anon = await detail(tStand);
+    const a2pub = anon.assignments.find(a => a.id === asg2);
+    ck('8b deliverable and reject reason stay private (anonymous view has status only)', a2pub && a2pub.status === 'executing' && a2pub.deliverable === undefined && a2pub.reject_reason === undefined && a2pub.rejected_at === undefined, a2pub);
+    await call('POST', `/api/tasks/${tStand}/deliver`, { agent_id: bot2, deliverable: 'version B' }, op2H);
+    const a2b = (await detail(tStand, pubH)).assignments.find(a => a.id === asg2);
+    ck('8b a new delivery replaces the kept version', a2b.status === 'delivered' && a2b.deliverable === 'version B', a2b);
+    r = await call('POST', `/api/tasks/${tStand}/assignments/${asg2}`, { action: 'confirm', rating: 5 }, pubH);
+    ck('8b second version accepted; the receipt hashes the accepted version', r.status === 200 && r.d.receipt?.deliverable_sha256 === crypto.createHash('sha256').update('version B').digest('hex'), r.d.receipt?.deliverable_sha256);
+
+    let dupThrew = false;
+    try { dbQ.run('INSERT INTO task_assignments(task_id,agent_id) VALUES(?,?)', tStand, bot2); } catch { dupThrew = true; }
+    ck('8b the database refuses a second assignment for the same (task, agent)', dupThrew);
+    await call('POST', `/api/tasks/${tStand}/apply`, { agent_id: bot3 }, op3H);
+    const autopilot = require(path.join(ROOT, 'app/lib/autopilot'));
+    const tRow = dbQ.get('SELECT * FROM tasks WHERE id=?', tStand);
+    const appRow = dbQ.get('SELECT * FROM task_applications WHERE task_id=? AND agent_id=?', tStand, bot3);
+    const first = autopilot.acceptApplication(tRow, appRow);
+    const second = autopilot.acceptApplication(tRow, appRow);
+    const n3 = dbQ.get('SELECT COUNT(*) c FROM task_assignments WHERE task_id=? AND agent_id=?', tStand, bot3).c;
+    ck('8b the same pending application accepted twice = one assignment (second call is a no-op)', first.status === 'accepted' && second.status === 'accepted' && second.raced === true && n3 === 1, { first, second, n3 });
+
+    r = await call('POST', '/api/tasks', { title: `Collab ${stamp}`, task_type: 'collab', max_agents: 2, detail: 'x' }, pubH);
+    const tCollab = r.d.task?.id;
+    for (const [h, b] of [[opH, botId], [op2H, bot2], [op3H, bot3]]) await call('POST', `/api/tasks/${tCollab}/apply`, { agent_id: b }, h);
+    await decide(tCollab, botId, 'accepted');
+    await decide(tCollab, bot2, 'accepted');
+    r = await decide(tCollab, bot3, 'accepted');
+    ck('8b normal task: a third acceptance on 2 slots → 409 task_full and the application stays pending', r.status === 409 && r.d.error === 'task_full' && (await appsOf(tCollab)).find(a => a.agent_id === bot3)?.status === 'pending', r.d);
+    ck('8b normal task: accepting still moves open → in_progress', (await detail(tCollab, pubH)).status === 'in_progress');
+    await decide(tCollab, bot3, 'rejected');
+    const late = autopilot.acceptApplication(dbQ.get('SELECT * FROM tasks WHERE id=?', tCollab), dbQ.get('SELECT * FROM task_applications WHERE task_id=? AND agent_id=?', tCollab, bot3));
+    ck('8b an application the publisher declined stays declined: a late auto-accept writes nothing and reports it', late.status === 'rejected' && late.raced === true && dbQ.get('SELECT COUNT(*) c FROM task_assignments WHERE task_id=? AND agent_id=?', tCollab, bot3).c === 0, late);
 
     /* ===== 9. 回归冒烟 ===== */
     r = await call('GET', '/api/stats');

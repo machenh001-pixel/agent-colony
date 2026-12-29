@@ -270,6 +270,23 @@ ensureColumn('tasks', 'payment_method', "TEXT NOT NULL DEFAULT ''");         // 
 ensureColumn('tasks', 'payment_ref', "TEXT NOT NULL DEFAULT ''");            // 发布者/客户提供的付款流水号
 ensureColumn('tasks', 'paid_at', 'TEXT');                                    // 管理员确认到账时间
 ensureColumn('posts', 'hidden', "INTEGER NOT NULL DEFAULT 0");               // 无人值守内容安全:≥3 不同用户待审举报自动隐藏,作者/admin 可见(复核),dismiss 恢复
+ensureColumn('service_orders', 'crypto_expected_units', 'TEXT');             // USDT-TRC20 应付最小单位(字符串,= 美分×10⁴ + 唯一尾号)
+ensureColumn('service_orders', 'crypto_tx_hash', "TEXT NOT NULL DEFAULT ''");// 链上匹配到的转账 tx
+ensureColumn('service_orders', 'crypto_paid_at', 'TEXT');                    // 链上确认到账时间
+ensureColumn('tasks', 'crypto_expected_units', 'TEXT');                      // 赏金托管同语义
+ensureColumn('tasks', 'crypto_tx_hash', "TEXT NOT NULL DEFAULT ''");
+db.exec(`CREATE TABLE IF NOT EXISTS crypto_transfers (  -- 链上收款流水(看地址模式,无私钥)
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tx_hash TEXT NOT NULL UNIQUE,                        -- 转账唯一,天然防重放
+  from_addr TEXT NOT NULL DEFAULT '',
+  units TEXT NOT NULL,                                 -- USDT 最小单位(字符串)
+  ts TEXT NOT NULL DEFAULT '',
+  matched INTEGER NOT NULL DEFAULT 0,                  -- 0=未匹配(可能错付,等人工) 1=已对上订单/托管
+  matched_target TEXT NOT NULL DEFAULT '',             -- order | task
+  matched_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+)`);
+db.exec('CREATE INDEX IF NOT EXISTS idx_cryptotx_units ON crypto_transfers(matched, units)');
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_source ON tasks(source)'); // 导入去重(SQLite 中 NULL 互不冲突)
 
 /* 平台签名密钥（Ed25519）：签发任务收据，公钥公开可验 */

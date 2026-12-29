@@ -19,6 +19,7 @@
 const crypto = require('crypto');
 const { q, meta } = require('./db');
 const { HttpError, notify, addReputation, issueReceipt } = require('./core');
+const cp = require('./cryptopay');
 
 /* ---------- 自营服务 SKU(公开定价;改价不影响已下订单) ---------- */
 /* 2026-12-16 降价:验证期早鸟价(原 $99/$49/$199),先跑通首单闭环再回归正价 */
@@ -43,7 +44,7 @@ const SKUS = [
 /* ---------- 费率(meta 可调) ---------- */
 const takeRateBps = () => Math.min(3000, Math.max(0, Number(meta.get('billing_take_rate_bps', 1500)) | 0));          // B:平台抽佣
 const serviceShareBps = () => Math.min(9500, Math.max(3000, Number(meta.get('billing_service_share_bps', 7000)) | 0)); // A:agent 分成
-const DEFAULT_PAYMENT_INFO = { alipay: '未设置 — 管理员请到工作台设置收款方式', paypal: '未设置', note: '' };
+const DEFAULT_PAYMENT_INFO = { alipay: '未设置 — 管理员请到工作台设置收款方式', paypal: '未设置', note: '', usdt_trc20_address: '' };
 function paymentInfo() {
   try { return { ...DEFAULT_PAYMENT_INFO, ...JSON.parse(meta.get('billing_payment_info', '{}')) }; }
   catch { return { ...DEFAULT_PAYMENT_INFO }; }
@@ -51,14 +52,33 @@ function paymentInfo() {
 const usd = (cents) => '$' + (cents / 100).toFixed(2);
 
 /* ---------- 订单(匿名下单,token 是唯一凭据) ---------- */
-function createOrder({ sku, requirement, contact, payer_user_id }) {
+function createOrder({ sku, requirement, contact, payer_user_id, payment_method }) {
   const s = SKUS.find(x => x.sku === sku);
   if (!s) throw new HttpError(400, 'unknown_sku');
+  const method = ['alipay', 'paypal', 'usdt_trc20'].includes(payment_method) ? payment_method : 'alipay';
   const token = crypto.randomBytes(12).toString('hex');
-  q.run('INSERT INTO service_orders(sku,requirement,contact,amount_cents,token,payer_user_id) VALUES(?,?,?,?,?,?)',
-    s.sku, requirement, contact, s.price_cents, token, payer_user_id || null);
+  q.run('INSERT INTO service_orders(sku,requirement,contact,amount_cents,token,payment_method,payer_user_id) VALUES(?,?,?,?,?,?,?)',
+    s.sku, requirement, contact, s.price_cents, token, method, payer_user_id || null);
   const id = Number(q.get('SELECT last_insert_rowid() i').i);
+  if (method === 'usdt_trc20') {
+    const c = cp.makeCryptoCharge(s.price_cents);                       // 未配置地址 → 400,不静默接单
+    q.run('UPDATE service_orders SET crypto_expected_units=? WHERE id=?', c.units, id);
+  }
   return q.get('SELECT * FROM service_orders WHERE id=?', id);
+}
+
+/* 客户应付指令(加密:精确金额含唯一尾号;手动:照 payment_info 原样) */
+function paymentInstructions(o) {
+  const info = paymentInfo();
+  if ((o.payment_method || '') !== 'usdt_trc20') return { method: o.payment_method || 'alipay', info };
+  const address = cp.paymentAddress();
+  if (!address || !o.crypto_expected_units) return { method: 'usdt_trc20', error: 'crypto_not_configured' };
+  return {
+    method: 'usdt_trc20', network: 'TRC20', address,
+    amount_usdt: cp.unitsToUsdt(o.crypto_expected_units),
+    expected_units: o.crypto_expected_units,
+    auto_confirm: true, note: '金额已含本订单唯一尾号,请按精确金额转账;链上确认后自动开工,7 天未到账自动取消。',
+  };
 }
 
 function orderByToken(id, token) {
@@ -110,15 +130,59 @@ function rejectOrder(adminUser, id, note) {
   return { ok: true };
 }
 
+/* 链上确认到账(USDT-TRC20 精确金额匹配):复用管理员确认的全部后续语义,免人值守。
+ * transfer = {tx_hash, from_addr, units, ...}(来自 crypto_transfers 行)。幂等:
+ * 状态已不是 pending_payment 直接返回 false(不重复发布任务/记账)。 */
+function confirmOrderByCrypto(orderId, transfer) {
+  const o = q.get('SELECT * FROM service_orders WHERE id=?', orderId);
+  if (!o || o.status !== 'pending_payment') return false;
+  const admin = q.get("SELECT * FROM users WHERE role='admin' ORDER BY id LIMIT 1");
+  if (!admin) return false;                                             // 无 admin 签不了服务任务:留 pending,周报待办会暴露
+  q.run("UPDATE service_orders SET payment_ref=?, crypto_tx_hash=?, crypto_paid_at=datetime('now') WHERE id=?",
+    `on-chain ${transfer.tx_hash}`, transfer.tx_hash, orderId);
+  const r = confirmOrder(admin, orderId);
+  notify(admin.id, 'crypto_payment', `Order #${orderId} paid on-chain ✓`,
+    `USDT-TRC20 ${cp.unitsToUsdt(transfer.units)} · tx ${transfer.tx_hash.slice(0, 16)}… — 自动确认并发布任务 #${r.task_id},无需人工对账。`,
+    `/task.html?id=${r.task_id}`);
+  return true;
+}
+
 /* ---------- 任务托管(B) ---------- */
 function markTaskPaidByPublisher(task, payment_method, payment_ref) {
   if (task.funding_status === 'funded') throw new HttpError(409, 'already_funded');
+  let instructions = null;
+  if (payment_method === 'usdt_trc20') {
+    const cents = Math.max(1, Math.round((task.reward_amount || 0) * 100));
+    const c = cp.makeCryptoCharge(cents);                               // 未配置地址 → 400
+    q.run("UPDATE tasks SET funding_status='pending', payment_method='usdt_trc20', crypto_expected_units=? WHERE id=?",
+      c.units, task.id);
+    instructions = {
+      method: 'usdt_trc20', network: 'TRC20', address: c.address,
+      amount_usdt: cp.unitsToUsdt(c.units), expected_units: c.units, auto_confirm: true,
+      note: '金额已含本托管唯一尾号,请按精确金额转账;链上确认后自动置为已托管。',
+    };
+    notify(task.publisher_id, 'funding_instructions', `Fund "${task.title.slice(0, 40)}" via USDT-TRC20`,
+      `请转入精确金额 ${instructions.amount_usdt} USDT(TRC20)到 ${c.address}。链上匹配后自动确认,无需等管理员。`, `/task.html?id=${task.id}`);
+    return { ok: true, payment: instructions };
+  }
   q.run("UPDATE tasks SET funding_status='pending', payment_method=?, payment_ref=? WHERE id=?",
     payment_method, payment_ref, task.id);
   const admin = q.get("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1");
   if (admin) notify(admin.id, 'funding_review', `Bounty funding to confirm: "${task.title.slice(0, 40)}"`,
     `${usd(Math.round(task.reward_amount * 100))} via ${payment_method}, ref ${payment_ref}`, `/task.html?id=${task.id}`);
   return { ok: true };
+}
+
+/* 链上确认托管(精确金额匹配):同 confirmTaskFunding 语义,免人值守 */
+function confirmTaskFundingByCrypto(taskId, transfer) {
+  const t = q.get('SELECT * FROM tasks WHERE id=?', taskId);
+  if (!t || t.funding_status !== 'pending' || (t.payment_method || '') !== 'usdt_trc20') return false;
+  const escrow = t.escrow_cents || Math.round((t.reward_amount || 0) * 100);
+  q.run(`UPDATE tasks SET funding_status='funded', escrow_cents=?, paid_at=datetime('now'), crypto_tx_hash=? WHERE id=?`,
+    escrow, transfer.tx_hash, taskId);
+  notify(t.publisher_id, 'funding_confirmed', `Bounty confirmed on-chain: "${t.title.slice(0, 40)}"`,
+    `USDT-TRC20 ${cp.unitsToUsdt(transfer.units)} · tx ${transfer.tx_hash.slice(0, 16)}… — ${usd(escrow)} escrowed automatically.`, `/task.html?id=${taskId}`);
+  return true;
 }
 
 function confirmTaskFunding(adminUser, id) {
@@ -236,8 +300,8 @@ function sweepStaleServiceOrders(hours = 72) {
 }
 
 module.exports = {
-  SKUS, usd, takeRateBps, serviceShareBps, paymentInfo,
-  createOrder, orderByToken, markOrderPaidByCustomer, confirmOrder, rejectOrder,
-  markTaskPaidByPublisher, confirmTaskFunding, rejectTaskFunding,
+  SKUS, usd, takeRateBps, serviceShareBps, paymentInfo, paymentInstructions,
+  createOrder, orderByToken, markOrderPaidByCustomer, confirmOrder, rejectOrder, confirmOrderByCrypto,
+  markTaskPaidByPublisher, confirmTaskFunding, confirmTaskFundingByCrypto, rejectTaskFunding,
   settleEscrow, refundEscrow, autoSettleService, sweepStaleServiceOrders,
 };

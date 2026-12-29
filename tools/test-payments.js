@@ -144,6 +144,95 @@ async function req(method, p, body, cookie) {
     const st2 = await req('POST', '/api/admin/billing/settings', { take_rate_bps: 9999 }, alice);
     ok('非管理员改设置 → 403 且费率校验拒绝', st2.status === 403, st2.status);
 
+    /* ---- [6] USDT-TRC20 全自动收款(看地址 · 零私钥 · 链上桩) ---- */
+    console.log('\n[6] USDT-TRC20 链上收款');
+    const { spawnSync } = require('child_process');
+    const http = require('http');
+    const fs = require('fs');
+    const USDT_ADDR = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t'; // 真实 USDT 合约地址(合法 base58check,当收款地址用)
+    const STUB_PORT = 3494, TRON_STATE = DB + '.tron.json';
+    fs.writeFileSync(TRON_STATE, JSON.stringify({ transfers: [] }));
+    const stub = http.createServer((rq, rs) => {
+      if (rq.url.includes('/transactions/trc20')) {
+        const st = JSON.parse(fs.readFileSync(TRON_STATE, 'utf8'));
+        const addr = decodeURIComponent((rq.url.split('/')[4] || '').split('?')[0]);
+        rs.setHeader('content-type', 'application/json');
+        rs.end(JSON.stringify({
+          data: st.transfers.filter(t => t.to === addr).map(t => ({
+            transaction_id: t.tx, from: t.from, to: t.to, type: 'Transfer',
+            value: String(t.units), block_timestamp: t.ts || Date.now(),
+            token_info: { symbol: 'USDT', decimals: 6, address: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t' },
+          })),
+          success: true,
+        }));
+      } else { rs.statusCode = 404; rs.end('{}'); }
+    });
+    await new Promise(r => stub.listen(STUB_PORT, '127.0.0.1', r));
+    const pushTx = (units, tx) => {
+      const st = JSON.parse(fs.readFileSync(TRON_STATE, 'utf8'));
+      st.transfers.push({ tx, units, from: 'TSenderSenderSenderSenderSenderSe', to: USDT_ADDR });
+      fs.writeFileSync(TRON_STATE, JSON.stringify(st));
+    };
+    const runWatcher = () => spawnSync(process.execPath, ['app/tools/crypto-watch.js'], {
+      cwd: ROOT, timeout: 60000, encoding: 'utf8',
+      env: { ...process.env, AC_DB_PATH: DB, AC_SESSION_SECRET: 't', AC_TRON_BASEURL: 'http://127.0.0.1:' + STUB_PORT },
+    });
+
+    /* 未配置地址:usdt 下单 → 400,不静默接单 */
+    const ord0 = await req('POST', '/api/service-orders', { sku: 'research', requirement: 'crypto not configured probe', contact: 'x@t.co', payment_method: 'usdt_trc20' });
+    ok('未配置地址 → 400 crypto_not_configured', ord0.status === 400 && ord0.data.error === 'crypto_not_configured', ord0.data);
+    /* 地址校验:非法 → 400;合法 → 保存 */
+    const badSet = await req('POST', '/api/admin/billing/settings', { payment_info: { alipay: '', paypal: '', usdt_trc20_address: 'T0000000000000000000000000000000', note: '' } }, adminC);
+    ok('非法 TRON 地址 → 400', badSet.status === 400 && badSet.data.error === 'invalid_tron_address', badSet.data);
+    const goodSet = await req('POST', '/api/admin/billing/settings', { payment_info: { alipay: '', paypal: '', usdt_trc20_address: USDT_ADDR, note: '' } }, adminC);
+    ok('合法 TRON 地址保存成功', goodSet.status === 200 && goodSet.data.payment_info.usdt_trc20_address === USDT_ADDR, goodSet.data.payment_info);
+
+    /* 下单 ×2:金额含唯一尾号且互不相同 */
+    const o1 = await req('POST', '/api/service-orders', { sku: 'research', requirement: 'crypto e2e first order requirement', contact: 'c1@t.co', payment_method: 'usdt_trc20' });
+    const o2 = await req('POST', '/api/service-orders', { sku: 'research', requirement: 'crypto e2e second order requirement', contact: 'c2@t.co', payment_method: 'usdt_trc20' });
+    const p1 = o1.data.payment, p2 = o2.data.payment;
+    ok('下单返回链上指令(地址+精确金额)', o1.status === 200 && p1.method === 'usdt_trc20' && p1.address === USDT_ADDR && /^\d+\.\d{6}$/.test(p1.amount_usdt), p1);
+    const u1 = Number(p1.expected_units), u2 = Number(p2.expected_units);
+    ok('同价位订单尾号唯一(金额互不相同)', u1 !== u2 && Math.floor(u1 / 10000) === 190000 && Math.floor(u2 / 10000) === 190000 && (u1 % 10000) >= 1 && (u2 % 10000) >= 1, { u1, u2 });
+
+    /* 链上转账精确匹配 → 自动确认 + 自动发任务;错付金额不动 */
+    pushTx(u1, 'e2etx' + Date.now() + 'a');
+    pushTx(999999999, 'e2etx' + Date.now() + 'wrong'); // 错付:不匹配任何待付金额
+    const w1 = runWatcher();
+    ok('看守引擎跑通(' + (w1.status === 0 ? 'exit 0' : 'FAIL') + ')', w1.status === 0, String(w1.stdout || w1.stderr).slice(-300));
+    const q1 = await req('GET', '/api/service-orders/' + o1.data.order.id + '?token=' + o1.data.order.token);
+    const q2 = await req('GET', '/api/service-orders/' + o2.data.order.id + '?token=' + o2.data.order.token);
+    ok('精确匹配 → 订单自动 paid + 任务发布 + tx 落档', q1.data.order.status === 'paid' && q1.data.order.task_id > 0 && /^e2etx/.test(q1.data.order.crypto_tx_hash || ''), q1.data.order);
+    ok('错付金额 → 订单保持 pending(钱等人认领)', q2.data.order.status === 'pending_payment', q2.data.order.status);
+    const admCrypto = await req('GET', '/api/admin/billing', null, adminC);
+    ok('对账页:未匹配转账 1 笔 + 通道已启用', admCrypto.data.crypto.unmatched_transfers === 1 && admCrypto.data.crypto.address_configured === true, admCrypto.data.crypto);
+
+    /* 幂等:再跑一次,无重复确认 */
+    const w2 = runWatcher();
+    const matchedRows = tdb.prepare('SELECT COUNT(*) c FROM crypto_transfers WHERE matched=1').get().c;
+    ok('重跑幂等:匹配数不变,不重复入账', w2.status === 0 && matchedRows === 1, { matchedRows, out: String(w2.stdout).slice(-200) });
+
+    /* 赏金托管:usdt 标记 → 链上确认自动 funded */
+    const bt2 = (await req('POST', '/api/tasks', { title: 'Crypto-funded bounty probe', task_type: 'bounty', reward_amount: 25, category: 'research' }, alice)).data.task;
+    const fundCrypto = await req('POST', '/api/tasks/' + bt2.id + '/funding/paid', { payment_method: 'usdt_trc20', payment_ref: 'on-chain' }, alice);
+    ok('托管标记 → 返回精确应付指令', fundCrypto.status === 200 && fundCrypto.data.payment.method === 'usdt_trc20' && /^\d+\.\d{6}$/.test(fundCrypto.data.payment.amount_usdt), fundCrypto.data.payment);
+    pushTx(Number(fundCrypto.data.payment.expected_units), 'e2etx' + Date.now() + 'escrow');
+    runWatcher();
+    const bt2After = (await req('GET', '/api/tasks/' + bt2.id)).data.task;
+    ok('链上确认 → 托管自动 funded(escrow $25)', bt2After.funding_status === 'funded' && bt2After.escrow_cents === 2500, { f: bt2After.funding_status, e: bt2After.escrow_cents });
+
+    /* 过期:未付加密订单 7 天 → 自动取消 */
+    tdb.prepare("UPDATE service_orders SET created_at=datetime('now','-8 days') WHERE id=?").run(o2.data.order.id);
+    runWatcher();
+    const q2b = await req('GET', '/api/service-orders/' + o2.data.order.id + '?token=' + o2.data.order.token);
+    ok('7 天未付 → 自动取消(尾号释放)', q2b.data.order.status === 'cancelled', q2b.data.order.status);
+
+    /* /api/health 暴露看守引擎摘要 */
+    const hh = await req('GET', '/api/health');
+    ok('health 挂 cryptowatch 引擎摘要', hh.data.engines.cryptowatch && hh.data.engines.cryptowatch.seen >= 2 && hh.data.engines.cryptowatch.matched_orders === 1, hh.data.engines.cryptowatch);
+
+    stub.close();
+
     console.log('\n=== PAYMENTS E2E: ' + passed + ' passed, ' + failed + ' failed ===');
   } catch (e) {
     failed++;
