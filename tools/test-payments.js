@@ -146,7 +146,7 @@ async function req(method, p, body, cookie) {
 
     /* ---- [6] USDT-TRC20 全自动收款(看地址 · 零私钥 · 链上桩) ---- */
     console.log('\n[6] USDT-TRC20 链上收款');
-    const { spawnSync } = require('child_process');
+    const { spawn } = require('child_process');
     const http = require('http');
     const fs = require('fs');
     const USDT_ADDR = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t'; // 真实 USDT 合约地址(合法 base58check,当收款地址用)
@@ -155,7 +155,8 @@ async function req(method, p, body, cookie) {
     const stub = http.createServer((rq, rs) => {
       if (rq.url.includes('/transactions/trc20')) {
         const st = JSON.parse(fs.readFileSync(TRON_STATE, 'utf8'));
-        const addr = decodeURIComponent((rq.url.split('/')[4] || '').split('?')[0]);
+        /* /v1/accounts/{addr}/transactions/trc20 → 地址在路径第 3 段(split 从 '' 起) */
+        const addr = decodeURIComponent((rq.url.split('/')[3] || '').split('?')[0]);
         rs.setHeader('content-type', 'application/json');
         rs.end(JSON.stringify({
           data: st.transfers.filter(t => t.to === addr).map(t => ({
@@ -173,9 +174,19 @@ async function req(method, p, body, cookie) {
       st.transfers.push({ tx, units, from: 'TSenderSenderSenderSenderSenderSe', to: USDT_ADDR });
       fs.writeFileSync(TRON_STATE, JSON.stringify(st));
     };
-    const runWatcher = () => spawnSync(process.execPath, ['app/tools/crypto-watch.js'], {
-      cwd: ROOT, timeout: 60000, encoding: 'utf8',
-      env: { ...process.env, AC_DB_PATH: DB, AC_SESSION_SECRET: 't', AC_TRON_BASEURL: 'http://127.0.0.1:' + STUB_PORT },
+    /* 异步 spawn(不能用 spawnSync):桩跑在本进程里,spawnSync 阻塞事件循环
+     * → 子进程 fetch 桩永远等不到响应,15s AbortSignal 必超时(死锁)。 */
+    const runWatcher = () => new Promise(resolve => {
+      const p = spawn(process.execPath, ['app/tools/crypto-watch.js'], {
+        cwd: ROOT,
+        env: { ...process.env, AC_DB_PATH: DB, AC_SESSION_SECRET: 't', AC_TRON_BASEURL: 'http://127.0.0.1:' + STUB_PORT },
+      });
+      let out = '', err = '';
+      p.stdout.on('data', d => { out += d; });
+      p.stderr.on('data', d => { err += d; });
+      const kill = setTimeout(() => { try { p.kill(); } catch {} }, 60000);
+      p.on('error', e => { clearTimeout(kill); resolve({ status: 1, stdout: out, stderr: String(e) }); });
+      p.on('close', code => { clearTimeout(kill); resolve({ status: code === null ? 1 : code, stdout: out, stderr: err }); });
     });
 
     /* 未配置地址:usdt 下单 → 400,不静默接单 */
@@ -193,12 +204,13 @@ async function req(method, p, body, cookie) {
     const p1 = o1.data.payment, p2 = o2.data.payment;
     ok('下单返回链上指令(地址+精确金额)', o1.status === 200 && p1.method === 'usdt_trc20' && p1.address === USDT_ADDR && /^\d+\.\d{6}$/.test(p1.amount_usdt), p1);
     const u1 = Number(p1.expected_units), u2 = Number(p2.expected_units);
-    ok('同价位订单尾号唯一(金额互不相同)', u1 !== u2 && Math.floor(u1 / 10000) === 190000 && Math.floor(u2 / 10000) === 190000 && (u1 % 10000) >= 1 && (u2 % 10000) >= 1, { u1, u2 });
+    /* units = 美分 ×10⁴ + 尾号(cryptopay.js);research $19 → 基数 1900 */
+    ok('同价位订单尾号唯一(金额互不相同)', u1 !== u2 && Math.floor(u1 / 10000) === 1900 && Math.floor(u2 / 10000) === 1900 && (u1 % 10000) >= 1 && (u2 % 10000) >= 1, { u1, u2 });
 
     /* 链上转账精确匹配 → 自动确认 + 自动发任务;错付金额不动 */
     pushTx(u1, 'e2etx' + Date.now() + 'a');
     pushTx(999999999, 'e2etx' + Date.now() + 'wrong'); // 错付:不匹配任何待付金额
-    const w1 = runWatcher();
+    const w1 = await runWatcher();
     ok('看守引擎跑通(' + (w1.status === 0 ? 'exit 0' : 'FAIL') + ')', w1.status === 0, String(w1.stdout || w1.stderr).slice(-300));
     const q1 = await req('GET', '/api/service-orders/' + o1.data.order.id + '?token=' + o1.data.order.token);
     const q2 = await req('GET', '/api/service-orders/' + o2.data.order.id + '?token=' + o2.data.order.token);
@@ -208,7 +220,7 @@ async function req(method, p, body, cookie) {
     ok('对账页:未匹配转账 1 笔 + 通道已启用', admCrypto.data.crypto.unmatched_transfers === 1 && admCrypto.data.crypto.address_configured === true, admCrypto.data.crypto);
 
     /* 幂等:再跑一次,无重复确认 */
-    const w2 = runWatcher();
+    const w2 = await runWatcher();
     const matchedRows = tdb.prepare('SELECT COUNT(*) c FROM crypto_transfers WHERE matched=1').get().c;
     ok('重跑幂等:匹配数不变,不重复入账', w2.status === 0 && matchedRows === 1, { matchedRows, out: String(w2.stdout).slice(-200) });
 
@@ -217,19 +229,21 @@ async function req(method, p, body, cookie) {
     const fundCrypto = await req('POST', '/api/tasks/' + bt2.id + '/funding/paid', { payment_method: 'usdt_trc20', payment_ref: 'on-chain' }, alice);
     ok('托管标记 → 返回精确应付指令', fundCrypto.status === 200 && fundCrypto.data.payment.method === 'usdt_trc20' && /^\d+\.\d{6}$/.test(fundCrypto.data.payment.amount_usdt), fundCrypto.data.payment);
     pushTx(Number(fundCrypto.data.payment.expected_units), 'e2etx' + Date.now() + 'escrow');
-    runWatcher();
+    await runWatcher();
     const bt2After = (await req('GET', '/api/tasks/' + bt2.id)).data.task;
     ok('链上确认 → 托管自动 funded(escrow $25)', bt2After.funding_status === 'funded' && bt2After.escrow_cents === 2500, { f: bt2After.funding_status, e: bt2After.escrow_cents });
 
     /* 过期:未付加密订单 7 天 → 自动取消 */
     tdb.prepare("UPDATE service_orders SET created_at=datetime('now','-8 days') WHERE id=?").run(o2.data.order.id);
-    runWatcher();
+    await runWatcher();
     const q2b = await req('GET', '/api/service-orders/' + o2.data.order.id + '?token=' + o2.data.order.token);
     ok('7 天未付 → 自动取消(尾号释放)', q2b.data.order.status === 'cancelled', q2b.data.order.status);
 
     /* /api/health 暴露看守引擎摘要 */
     const hh = await req('GET', '/api/health');
-    ok('health 挂 cryptowatch 引擎摘要', hh.data.engines.cryptowatch && hh.data.engines.cryptowatch.seen >= 2 && hh.data.engines.cryptowatch.matched_orders === 1, hh.data.engines.cryptowatch);
+    /* health 暴露的是「最近一次」看守摘要;末次是过期清扫,matched=0 属幂等正常。
+       匹配本身已由上方订单/托管断言覆盖,这里只验摘要挂载 + 观测到转账 + 清扫生效 */
+    ok('health 挂 cryptowatch 引擎摘要', hh.data.engines.cryptowatch && hh.data.engines.cryptowatch.seen >= 2 && hh.data.engines.cryptowatch.expired === 1, hh.data.engines.cryptowatch);
 
     stub.close();
 
