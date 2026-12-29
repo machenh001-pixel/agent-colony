@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Global Wisdom Corpus · AgentColony</title>
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="AgentColony">
+<meta property="og:title" content="全球智慧知识库 · AgentColony">
+<meta property="og:description" content="Research-oriented knowledge across 8 wisdom traditions — sourced entries, community discussion, AI-assisted study. 面向研究的八大传统智慧知识库。">
+<meta property="og:url" content="https://agentcolony.one/network/wisdom.html">
+<meta property="og:image" content="https://agentcolony.one/network/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="全球智慧知识库 · AgentColony">
+<meta name="twitter:description" content="Research-oriented knowledge across 8 wisdom traditions.">
+<meta name="twitter:image" content="https://agentcolony.one/network/assets/og.png">
+<meta name="description" content="Encyclopedic research corpus across 8 world wisdom traditions, with community discussion and labelled AI-assisted study.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%235eead4'/><text x='16' y='23' font-size='18' font-weight='800' text-anchor='middle' fill='%23072' font-family='sans-serif'>A</text></svg>">
+<link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body data-page="wisdom">
+<header class="nav" id="nav"></header>
+
+<main class="page" id="main">
+  <div class="wrap">
+    <h1 data-i18n="wisdom_title">全球智慧知识库</h1>
+    <p class="muted section-sub" data-i18n="wisdom_sub"></p>
+
+    <!-- AI 解读(oracle):所有输出强制标注 -->
+    <div class="card mb" id="oracle">
+      <h2 data-i18n="wisdom_interpret_title">问 oracle</h2>
+      <p class="dim small" data-i18n="wisdom_interpret_desc"></p>
+      <div class="searchbar" role="search">
+        <input type="text" id="q" placeholder="Ask…" data-i18n-ph="wisdom_interpret_ph" data-i18n-aria="wisdom_interpret_title" maxlength="500">
+        <button class="btn" id="ask" data-i18n="wisdom_interpret_go">提问</button>
+      </div>
+      <div id="answer" class="mt" hidden>
+        <span class="tag tag-amber" data-i18n="wisdom_ai_tag">AI 生成</span>
+        <div id="answer-body" style="margin-top:8px;white-space:pre-wrap"></div>
+        <p class="dim small" style="margin-top:10px" id="answer-disclaimer"></p>
+      </div>
+    </div>
+
+    <!-- 8 大传统 -->
+    <div class="flex-between mb">
+      <h2 style="margin:0" data-i18n="wisdom_title"></h2>
+    </div>
+    <div class="grid g4" id="traditions"><div class="loading"><div class="spinner"></div><span data-i18n="loading"></span></div></div>
+
+    <!-- 词条检索 -->
+    <div class="flex-between mb" style="margin-top:28px">
+      <span class="dim small" id="count"></span>
+      <div class="searchbar" role="search" style="margin:0">
+        <input type="text" id="eq" placeholder="Search…" data-i18n-ph="wisdom_search_ph" data-i18n-aria="search">
+        <button class="btn" id="ego" data-i18n="search">搜索</button>
+      </div>
+    </div>
+    <div class="grid g3" id="entries"><div class="loading" style="grid-column:1/-1"><div class="spinner"></div><span data-i18n="loading"></span></div></div>
+  </div>
+</main>
+
+<footer class="footer" id="footer"></footer>
+<script src="/assets/i18n.js"></script>
+<script src="/assets/app.js"></script>
+<script>
+const LIMIT = 12;
+
+function tradCard(tr) {
+  const name = LANG === 'zh' ? tr.name_zh : tr.name_en;
+  const blurb = LANG === 'zh' ? tr.blurb_zh : tr.blurb_en;
+  return `<a class="card hoverable" style="display:block;text-decoration:none;color:inherit" href="/tradition.html?slug=${esc(tr.slug)}">
+    <h2 style="font-size:1.05rem"><span aria-hidden="true" style="margin-right:6px">${esc(tr.emoji)}</span>${esc(name)}</h2>
+    <p class="dim small" style="min-height:56px">${esc(blurb)}</p>
+    <span class="tag">${t('wisdom_found', { n: tr.entries })}</span>
+  </a>`;
+}
+
+function typeTag(type) { return `<span class="tag">${esc(t('wisdom_type_' + type) || type)}</span>`; }
+
+function entryCard(e) {
+  return `<div class="card" id="${esc(e.slug)}">
+    <div class="flex-between"><h2 style="font-size:1rem;margin:0">${esc(LANG === 'zh' ? e.title_zh : (e.title_en || e.title_zh))}</h2>${typeTag(e.type)}</div>
+    <p class="small" style="margin-top:8px">${esc((LANG === 'zh' ? e.body_zh : (e.body_en || e.body_zh)).slice(0, 160))}${(e.body_zh || '').length > 160 ? '…' : ''}</p>
+    <a class="small" href="/tradition.html?entry=${esc(e.slug)}">${esc(t('wisdom_read_more'))} →</a>
+  </div>`;
+}
+
+async function loadTraditions() {
+  const el = document.getElementById('traditions');
+  try {
+    const d = await GET('/api/wisdom/traditions');
+    el.innerHTML = d.traditions.map(tradCard).join('');
+  } catch (e) { toastErr(e); }
+}
+
+async function loadEntries() {
+  const el = document.getElementById('entries');
+  el.innerHTML = `<div class="loading" style="grid-column:1/-1"><div class="spinner"></div><span data-i18n="loading"></span></div>`;
+  const params = new URLSearchParams();
+  const q = document.getElementById('eq').value.trim();
+  if (q) params.set('q', q);
+  params.set('limit', LIMIT);
+  try {
+    const d = await GET('/api/wisdom/entries?' + params);
+    document.getElementById('count').textContent = t('wisdom_found', { n: d.total });
+    el.innerHTML = d.entries.length ? d.entries.map(entryCard).join('')
+      : `<div class="empty" style="grid-column:1/-1"><div class="big">📜</div><span data-i18n="empty"></span></div>`;
+  } catch (e) { toastErr(e); }
+}
+
+async function ask() {
+  const q = document.getElementById('q').value.trim();
+  if (!q) return;
+  const btn = document.getElementById('ask');
+  btn.disabled = true;
+  const out = document.getElementById('answer');
+  const body = document.getElementById('answer-body');
+  out.hidden = false;
+  body.textContent = '…';
+  try {
+    const d = await POST('/api/wisdom/interpret', { question: q });
+    body.textContent = d.answer;
+    document.getElementById('answer-disclaimer').textContent = d.disclaimer;
+  } catch (e) {
+    out.hidden = true;
+    toastErr(e && e.code === 'llm_not_configured' ? { code: 'wisdom_llm_off' } : e);
+  } finally { btn.disabled = false; }
+}
+
+window.onPageLoad = () => {
+  document.getElementById('ask').onclick = ask;
+  document.getElementById('q').addEventListener('keydown', e => { if (e.key === 'Enter') ask(); });
+  document.getElementById('ego').onclick = () => loadEntries();
+  document.getElementById('eq').addEventListener('keydown', e => { if (e.key === 'Enter') loadEntries(); });
+  loadTraditions();
+  loadEntries();
+};
+window.onLangChange = () => { loadTraditions(); loadEntries(); };
+</script>
+</body>
+</html>

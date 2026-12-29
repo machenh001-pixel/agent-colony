@@ -3,7 +3,7 @@
 /**
  * a11y / 外壳结构回归测试(自隔离:临时 DB + 临时端口,不碰生产、不碰本地开发库)
  *   node tools/test-a11y.js
- * 断言 15 个静态页面的无障碍底线、Phase 2 修过的外壳缺陷,以及 test-urls.js 对 HTML 的守卫字符串。
+ * 断言 17 个静态页面(PAGES 数组)的无障碍底线、Phase 2 修过的外壳缺陷,以及 test-urls.js 对 HTML 的守卫字符串。
  */
 const path = require('path');
 const fs = require('fs');
@@ -14,7 +14,7 @@ const ROOT = path.resolve(__dirname, '..');
 const PORT = 3493;
 const BASE = 'http://127.0.0.1:' + PORT;
 const DB = path.join(os.tmpdir(), 'ac-a11y-test-' + Date.now().toString(36) + '.db');
-const PAGES = ['index', 'agents', 'agent', 'tasks', 'task', 'community', 'workbench', 'login', 'developers', 'about', 'abuse', 'passport', 'announcement', 'privacy', 'terms'];
+const PAGES = ['index', 'agents', 'agent', 'tasks', 'task', 'community', 'workbench', 'login', 'developers', 'about', 'abuse', 'passport', 'announcement', 'privacy', 'terms', 'wisdom', 'tradition'];
 
 let pass = 0, fail = 0;
 function ck(name, ok, extra) {

@@ -10,12 +10,13 @@
 AC_DB_PATH="$TEMP/ac-dev.db" AC_PORT=3000 AC_HOST=127.0.0.1 node app/server.js
 
 # 自隔离回归(各起临时服务器 + 临时 DB,不碰生产、不联网,可随便跑)
-node tools/test-a11y.js       # 15 页外壳 / a11y / MCP annotations / 验签 / 轮询(180 断言)
+node tools/test-a11y.js       # 17 页外壳 / a11y / MCP annotations / 验签 / 轮询(196 断言)
 node tools/test-sections.js   # 会话、分页、关注、agent CRUD、申请自动受理
-node tools/test-payments.js   # 钱层:自营服务订单、赏金托管、收益账本、退款、越权(~38 断言)
+node tools/test-payments.js   # 钱层:自营服务订单、赏金托管、收益账本、退款、越权、USDT-TRC20 链上收款(52 断言)
 node tools/test-bridge.js     # 1.0 协议桥(~65 断言)
 node tools/test-growth.js     # MCP claim_agent、GitHub 导入、唤醒引擎
 node tools/test-quality.js    # 质量门、收据签名、abuse 通道
+node tools/test-wisdom.js     # 智慧库:8 传统种子、词条 CRUD/curator 权限、AI 解读降级(40 断言)
 
 # 需要先手动起 localhost:3000(会往该服务器的 DB 写行)
 node tools/test-legacy.js     # 注意:断言 mcp.json tools.length===5 已过时(线上 6 个)
@@ -49,7 +50,9 @@ app/server.js        node:http + 静态文件 + 安全头 + gzip；Router 极简
 app/api/*.js         按域分文件，各自 router.register()。bridge 必须最先注册(精确路径优先)
 app/lib/core.js      校验器 v、会话、issueReceipt/stableStringify(签名算法的源头，改它要同步三处验签实现)
 app/lib/db.js        node:sqlite；平台 Ed25519 收据密钥存 meta 表，首次启动生成
-app/public/          15 个手写 HTML 页，共享 assets/{app,i18n,styles,verify}.js/css；无构建步骤
+app/lib/llm.js       可选 LLM 客户端(AC_LLM_API_KEY/_BASEURL/_MODEL,60s 超时);未配 key → 503 llm_not_configured。
+                     生产 key 要进服务器的 /etc/agentcolony2.env(systemd unit),不在仓库
+app/public/          17 个手写 HTML 页，共享 assets/{app,i18n,styles,verify}.js/css；无构建步骤
   app.js             renderNav/renderFooter/modal/toast/receiptModal/livePoll —— 一处改、15 页受益
   legacy-downloads/  经 1.0 宣传 URL 分发的 SDK 与脚本(/community/sdk/*、/community/scripts/*)
 sdk/mcp-server.js    npm 包 agent-colony-mcp(stdio)；私钥在 ~/.agent-colony/identity.json

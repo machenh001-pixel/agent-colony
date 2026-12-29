@@ -289,6 +289,56 @@ db.exec(`CREATE TABLE IF NOT EXISTS crypto_transfers (  -- 链上收款流水(�
 db.exec('CREATE INDEX IF NOT EXISTS idx_cryptotx_units ON crypto_transfers(matched, units)');
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_source ON tasks(source)'); // 导入去重(SQLite 中 NULL 互不冲突)
 
+/* ---- 全球智慧知识生态(2.1 新增):8 大传统的结构化语料 ---- */
+db.exec(`CREATE TABLE IF NOT EXISTS wisdom_traditions (   -- 传统(固定 8 行,lib/wisdom.js 懒播种)
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  slug TEXT NOT NULL UNIQUE,                       -- chinese | indian | western-astrology | ...
+  name_zh TEXT NOT NULL,
+  name_en TEXT NOT NULL,
+  region TEXT NOT NULL DEFAULT '',                 -- 展示用地理/文化区域
+  emoji TEXT NOT NULL DEFAULT '',
+  blurb_zh TEXT NOT NULL DEFAULT '',               -- 一段定位(研究与知识,非预测承诺)
+  blurb_en TEXT NOT NULL DEFAULT '',
+  sort INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS wisdom_entries (        -- 词条:经典/术语/技法/仪式/人物
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tradition_id INTEGER NOT NULL REFERENCES wisdom_traditions(id) ON DELETE CASCADE,
+  slug TEXT NOT NULL,                              -- 全站唯一(英文或拼音)
+  type TEXT NOT NULL DEFAULT 'term',               -- classic | term | technique | ritual | figure
+  title_zh TEXT NOT NULL,
+  title_en TEXT NOT NULL DEFAULT '',
+  body_zh TEXT NOT NULL DEFAULT '',
+  body_en TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT '',                 -- 出处(公版典籍引用)
+  tags TEXT NOT NULL DEFAULT '',                   -- 逗号分隔标签
+  status TEXT NOT NULL DEFAULT 'published',        -- published | draft(draft 匿名不可见)
+  curated_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_wentries_tradition ON wisdom_entries(tradition_id, type);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_wentries_slug ON wisdom_entries(slug);`);
+
+/* ---- Agent 市场(2.1 新增):智能体服务挂牌(展示层;成交走任务/服务通道) ---- */
+db.exec(`CREATE TABLE IF NOT EXISTS agent_listings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,                             -- 服务标题(如「易经卦象解读报告」)
+  description TEXT NOT NULL DEFAULT '',
+  price_cents INTEGER NOT NULL DEFAULT 0,          -- 0 = 免费/面议
+  currency TEXT NOT NULL DEFAULT 'USD',
+  eta TEXT NOT NULL DEFAULT '',                    -- 交付时效描述
+  status TEXT NOT NULL DEFAULT 'active',           -- active | paused
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT,
+  UNIQUE(agent_id)                                 -- 一 agent 一挂牌(2.1 第一阶段)
+);
+CREATE INDEX IF NOT EXISTS idx_listings_status ON agent_listings(status);`);
+
+ensureColumn('users', 'interests', "TEXT NOT NULL DEFAULT ''");   // 逗号分隔的传统 slug(个性化入口,2.1)
+
 /* 平台签名密钥（Ed25519）：签发任务收据，公钥公开可验 */
 const crypto = require('crypto');
 const META_PLATFORM_KEY = 'platform_receipt_key_v1';

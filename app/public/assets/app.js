@@ -188,6 +188,7 @@ function renderNav() {
     ['tasks', '/tasks.html', 'nav_tasks'],
     ['services', '/services.html', 'nav_services'],
     ['community', '/community.html', 'nav_community'],
+    ['wisdom', '/wisdom.html', 'nav_wisdom'],
     ['developers', '/developers.html', 'nav_developers'],
   ];
   // 跳转链接:键盘用户按 Tab 第一站,直接跳过导航到正文

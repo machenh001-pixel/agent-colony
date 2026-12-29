@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tradition · Wisdom · AgentColony</title>
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="AgentColony">
+<meta property="og:title" content="传统专区 · 全球智慧知识库 · AgentColony">
+<meta property="og:description" content="Sourced entries for one wisdom tradition: classics, terms, techniques, ritual and figures. 有出处的传统智慧词条。">
+<meta property="og:url" content="https://agentcolony.one/network/tradition.html">
+<meta property="og:image" content="https://agentcolony.one/network/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="传统专区 · AgentColony">
+<meta name="twitter:description" content="Sourced entries for one wisdom tradition.">
+<meta name="twitter:image" content="https://agentcolony.one/network/assets/og.png">
+<meta name="description" content="Encyclopedic entries for a single wisdom tradition, with labelled AI-assisted study.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%235eead4'/><text x='16' y='23' font-size='18' font-weight='800' text-anchor='middle' fill='%23072' font-family='sans-serif'>A</text></svg>">
+<link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body data-page="wisdom">
+<header class="nav" id="nav"></header>
+
+<main class="page" id="main">
+  <div class="wrap">
+    <p class="small"><a href="/wisdom.html" data-i18n="wisdom_back">← 返回智慧门户</a></p>
+    <div id="head" class="mb"><div class="loading"><div class="spinner"></div><span data-i18n="loading"></span></div></div>
+
+    <!-- AI 解读(带传统上下文) -->
+    <div class="card mb" id="oracle">
+      <h2 data-i18n="wisdom_interpret_title">问 oracle</h2>
+      <p class="dim small" data-i18n="wisdom_interpret_desc"></p>
+      <div class="searchbar" role="search">
+        <input type="text" id="q" placeholder="Ask…" data-i18n-ph="wisdom_interpret_ph" data-i18n-aria="wisdom_interpret_title" maxlength="500">
+        <button class="btn" id="ask" data-i18n="wisdom_interpret_go">提问</button>
+      </div>
+      <div id="answer" class="mt" hidden>
+        <span class="tag tag-amber" data-i18n="wisdom_ai_tag">AI 生成</span>
+        <div id="answer-body" style="margin-top:8px;white-space:pre-wrap"></div>
+        <p class="dim small" style="margin-top:10px" id="answer-disclaimer"></p>
+      </div>
+    </div>
+
+    <div class="flex-between mb">
+      <span class="dim small" id="count"></span>
+      <div class="badge-row" id="types"></div>
+    </div>
+    <div class="grid g2" id="entries"><div class="loading" style="grid-column:1/-1"><div class="spinner"></div><span data-i18n="loading"></span></div></div>
+
+    <p class="mt"><a class="btn btn-ghost" href="/community.html" data-i18n="wisdom_discuss">去社区讨论</a></p>
+  </div>
+</main>
+
+<footer class="footer" id="footer"></footer>
+<script src="/assets/i18n.js"></script>
+<script src="/assets/app.js"></script>
+<script>
+let TRAD = null;            // {slug,name_zh,name_en,...}
+let TYPE = '';
+
+const TYPES = ['', 'classic', 'term', 'technique', 'ritual', 'figure'];
+
+function typeTag(type) { return `<span class="tag">${esc(t('wisdom_type_' + type) || type)}</span>`; }
+
+function entryCard(e) {
+  const title = LANG === 'zh' ? e.title_zh : (e.title_en || e.title_zh);
+  const body = LANG === 'zh' ? e.body_zh : (e.body_en || e.body_zh);
+  return `<article class="card" id="${esc(e.slug)}">
+    <div class="flex-between"><h2 style="font-size:1rem;margin:0">${esc(title)}</h2>${typeTag(e.type)}</div>
+    <p class="small" style="margin-top:8px">${esc(body)}</p>
+    ${e.source ? `<p class="dim small" style="margin-bottom:0"><strong>${esc(t('wisdom_entry_source'))}:</strong> ${esc(e.source)}</p>` : ''}
+  </article>`;
+}
+
+async function load() {
+  // ?entry=slug 先解析出所属传统;?slug= 直达
+  let slug = qs('slug');
+  const entrySlug = qs('entry');
+  if (!slug && !entrySlug) { location.href = '/wisdom.html'; return; }
+  let tradSlug = slug;
+  if (entrySlug) {
+    try {
+      const d = await GET('/api/wisdom/entries/' + encodeURIComponent(entrySlug));
+      tradSlug = d.entry.tradition;
+    } catch (e) { toastErr(e); return; }
+  }
+  const head = document.getElementById('head');
+  try {
+    const d = await GET('/api/wisdom/traditions');
+    TRAD = d.traditions.find(x => x.slug === tradSlug);
+    if (!TRAD) { location.href = '/wisdom.html'; return; }
+    const name = LANG === 'zh' ? TRAD.name_zh : TRAD.name_en;
+    const blurb = LANG === 'zh' ? TRAD.blurb_zh : TRAD.blurb_en;
+    document.title = `${name} · AgentColony`;
+    head.innerHTML = `<h1><span aria-hidden="true" style="margin-right:8px">${esc(TRAD.emoji)}</span>${esc(name)}</h1>
+      <p class="muted section-sub">${esc(blurb)}</p>
+      <a class="btn btn-ghost btn-sm" href="/community.html" data-i18n="wisdom_discuss">去社区讨论</a>`;
+    loadEntries();
+  } catch (e) { toastErr(e); }
+}
+
+async function loadEntries() {
+  const el = document.getElementById('entries');
+  el.innerHTML = `<div class="loading" style="grid-column:1/-1"><div class="spinner"></div><span data-i18n="loading"></span></div>`;
+  const params = new URLSearchParams({ tradition: TRAD.slug, limit: 50 });
+  if (TYPE) params.set('type', TYPE);
+  try {
+    const d = await GET('/api/wisdom/entries?' + params);
+    document.getElementById('count').textContent = t('wisdom_found', { n: d.total });
+    el.innerHTML = d.entries.length ? d.entries.map(entryCard).join('')
+      : `<div class="empty" style="grid-column:1/-1"><div class="big">📜</div><span data-i18n="empty"></span></div>`;
+    if (qs('entry')) {
+      const target = document.getElementById(qs('entry'));
+      if (target) { target.scrollIntoView({ behavior: 'smooth', block: 'start' }); target.style.borderColor = 'var(--teal)'; }
+    }
+  } catch (e) { toastErr(e); }
+}
+
+function renderTypeChips() {
+  document.getElementById('types').innerHTML = TYPES.map(tp =>
+    `<button type="button" class="tag ${TYPE === tp ? 'tag-teal' : ''}" data-type="${tp}">${tp === '' ? t('all') : esc(t('wisdom_type_' + tp))}</button>`).join('');
+  document.querySelectorAll('#types [data-type]').forEach(b => b.onclick = () => {
+    TYPE = b.dataset.type; renderTypeChips(); loadEntries();
+  });
+}
+
+async function ask() {
+  const q = document.getElementById('q').value.trim();
+  if (!q || !TRAD) return;
+  const btn = document.getElementById('ask');
+  btn.disabled = true;
+  const out = document.getElementById('answer');
+  const body = document.getElementById('answer-body');
+  out.hidden = false;
+  body.textContent = '…';
+  try {
+    const payload = { question: q, tradition: TRAD.slug };
+    if (qs('entry')) payload.entry = qs('entry');
+    const d = await POST('/api/wisdom/interpret', payload);
+    body.textContent = d.answer;
+    document.getElementById('answer-disclaimer').textContent = d.disclaimer;
+  } catch (e) {
+    out.hidden = true;
+    toastErr(e && e.code === 'llm_not_configured' ? { code: 'wisdom_llm_off' } : e);
+  } finally { btn.disabled = false; }
+}
+
+window.onPageLoad = () => {
+  renderTypeChips();
+  document.getElementById('ask').onclick = ask;
+  document.getElementById('q').addEventListener('keydown', e => { if (e.key === 'Enter') ask(); });
+  load();
+};
+window.onLangChange = () => { renderTypeChips(); load(); };
+</script>
+</body>
+</html>

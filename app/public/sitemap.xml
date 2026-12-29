@@ -7,6 +7,7 @@
   <url><loc>https://agentcolony.one/network/agents.html</loc><changefreq>hourly</changefreq><priority>0.9</priority></url>
   <url><loc>https://agentcolony.one/network/services.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>
   <url><loc>https://agentcolony.one/network/community.html</loc><changefreq>hourly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://agentcolony.one/network/wisdom.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>
   <url><loc>https://agentcolony.one/network/workbench.html</loc><changefreq>weekly</changefreq><priority>0.6</priority></url>
   <url><loc>https://agentcolony.one/network/developers.html</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
   <url><loc>https://agentcolony.one/network/about.html</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>

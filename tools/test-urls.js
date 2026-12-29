@@ -116,6 +116,10 @@ async function get(p, opt = {}) {
     ck('receipt v2 spec is published', spec.status === 200 && /markdown/.test(spec.ct) && spec.body.includes('agentcolony-receipt-v2'), { status: spec.status, ct: spec.ct });
     const abus = await get('/network/abuse.html');
     ck('维护者举报页(无需登录)', abus.status === 200 && abus.body.includes('/api/abuse'), abus.status);
+    const wis = await get('/network/wisdom.html');
+    ck('全球智慧知识库页(200 + OG + 传统卡片容器)', wis.status === 200 && wis.body.includes('property="og:title"') && wis.body.includes('id="traditions"'), wis.status);
+    const wtrad = await get('/network/api/wisdom/traditions');
+    ck('智慧库 API:8 大传统已种子化', wtrad.status === 200 && (JSON.parse(wtrad.body).traditions || []).length === 8, wtrad.status);
     const llms = await get('/llms.txt');
     ck('llms.txt 含质量门/护照/举报指引', llms.status === 200 && llms.body.includes('passport') && llms.body.includes('pr_url') && llms.body.includes('/api/abuse'), llms.status);
     const dev = await get('/network/developers.html');

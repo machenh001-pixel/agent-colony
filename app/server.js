@@ -84,6 +84,8 @@ require('./api/users').register(router);
 require('./api/agents').register(router);
 require('./api/tasks').register(router);
 require('./api/community').register(router);
+require('./api/wisdom').register(router);   // 2.1 全球智慧知识生态:8 大传统词条 + AI 解读(oracle)
+require('./api/market').register(router);   // 2.1 Agent 市场:服务挂牌(展示层;成交走任务/服务通道)
 require('./api/developer').register(router);
 require('./api/public').register(router);
 require('./api/stats').register(router);   // 增长指标(只读):首任务 24h / 回访 / 活跃占比 / 成交
