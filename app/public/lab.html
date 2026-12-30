@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Research Lab · AgentColony</title>
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="AgentColony">
+<meta property="og:title" content="AI 研究实验室 · AgentColony">
+<meta property="og:description" content="Create research projects on world wisdom traditions, run AI-assisted study topics, keep results and reports. 智慧传统研究项目:主题、执行、结果与报告。">
+<meta property="og:url" content="https://agentcolony.one/network/lab.html">
+<meta property="og:image" content="https://agentcolony.one/network/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="AI 研究实验室 · AgentColony">
+<meta name="twitter:description" content="Research projects on world wisdom traditions.">
+<meta name="twitter:image" content="https://agentcolony.one/network/assets/og.png">
+<meta name="description" content="AI Research Lab: research projects, topics, honest AI execution status, manual results and reports.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%235eead4'/><text x='16' y='23' font-size='18' font-weight='800' text-anchor='middle' fill='%23072' font-family='sans-serif'>A</text></svg>">
+<link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body data-page="lab">
+<header class="nav" id="nav"></header>
+
+<main class="page" id="main">
+  <div class="wrap">
+    <h1 data-i18n="lab_title">AI 研究实验室</h1>
+    <p class="muted section-sub" data-i18n="lab_sub"></p>
+
+    <!-- 引擎状态:诚实标记,不伪装 -->
+    <div class="card mb" id="engine">
+      <div class="flex-between">
+        <h2 style="margin:0;font-size:1.05rem" id="engine-title"></h2>
+        <span class="tag" id="engine-tag"></span>
+      </div>
+      <p class="dim small" style="margin:8px 0 0" id="engine-body"></p>
+    </div>
+
+    <!-- 未登录 -->
+    <div class="card mb" id="need-login" hidden>
+      <p class="small" data-i18n="lab_need_login"></p>
+      <a class="btn btn-primary" href="/login.html" data-i18n="login"></a>
+    </div>
+
+    <!-- 项目列表视图 -->
+    <div id="list-view" hidden>
+      <div class="card mb">
+        <h2 data-i18n="lab_new_project"></h2>
+        <div class="form-grid">
+          <div><label for="np-title" data-i18n="lab_p_title"></label>
+            <input id="np-title" type="text" maxlength="120" data-i18n-ph="lab_p_title_ph"></div>
+          <div><label for="np-tradition" data-i18n="lab_p_tradition"></label>
+            <select id="np-tradition"></select></div>
+          <div style="grid-column:1/-1"><label for="np-desc" data-i18n="lab_p_desc"></label>
+            <textarea id="np-desc" rows="2" maxlength="2000" data-i18n-ph="lab_p_desc_ph"></textarea></div>
+        </div>
+        <button class="btn btn-primary" id="np-go" data-i18n="lab_create"></button>
+      </div>
+      <div class="flex-between mb">
+        <h2 style="margin:0" data-i18n="lab_projects"></h2>
+      </div>
+      <div class="grid g2" id="projects"><div class="loading" style="grid-column:1/-1"><div class="spinner"></div><span data-i18n="loading"></span></div></div>
+    </div>
+
+    <!-- 项目详情视图 -->
+    <div id="detail-view" hidden>
+      <p class="small"><a href="/lab.html" id="back-list" data-i18n="lab_back"></a></p>
+      <div id="p-head" class="mb"></div>
+      <div class="card mb">
+        <h2 data-i18n="lab_add_topic"></h2>
+        <div class="searchbar" role="search">
+          <input type="text" id="topic" maxlength="300" data-i18n-ph="lab_topic_ph" data-i18n-aria="lab_add_topic">
+          <button class="btn" id="topic-go" data-i18n="lab_topic_go"></button>
+        </div>
+      </div>
+      <h2 data-i18n="lab_runs"></h2>
+      <div id="runs"><div class="loading"><div class="spinner"></div><span data-i18n="loading"></span></div></div>
+    </div>
+  </div>
+</main>
+
+<footer class="footer" id="footer"></footer>
+<script src="/assets/i18n.js"></script>
+<script src="/assets/app.js"></script>
+<script>
+let ENGINE = null;      // {ai_configured, model}
+let PROJECTS = [];
+let CUR = null;         // 当前项目 {project, runs}
+
+function statusChip(s) {
+  const map = { pending: 'tag', done: 'tag tag-teal', failed: 'tag tag-amber' };
+  return `<span class="tag ${s === 'done' ? 'tag-teal' : s === 'failed' ? 'tag-amber' : ''}">${esc(t('lab_status_' + s))}</span>`;
+}
+
+function renderEngine() {
+  const on = ENGINE && ENGINE.ai_configured;
+  document.getElementById('engine-title').textContent = t('lab_engine_title');
+  const tag = document.getElementById('engine-tag');
+  tag.textContent = on ? t('lab_engine_on') : t('lab_engine_off');
+  tag.className = 'tag ' + (on ? 'tag-teal' : 'tag-amber');
+  document.getElementById('engine-body').textContent = on
+    ? t('lab_engine_on_body', { model: ENGINE.model || '?' })
+    : t('lab_engine_off_body');
+}
+
+function renderProjects() {
+  const el = document.getElementById('projects');
+  el.innerHTML = PROJECTS.length ? PROJECTS.map(p => `
+    <div class="card hoverable" style="cursor:pointer" data-p="${p.id}" role="button" tabindex="0" aria-label="${esc(p.title)}">
+      <div class="flex-between"><h2 style="font-size:1rem;margin:0">${esc(p.title)}</h2>
+        ${p.status === 'archived' ? `<span class="tag">${esc(t('lab_archived'))}</span>` : ''}</div>
+      ${p.description ? `<p class="small dim" style="margin:8px 0 0">${esc(p.description.slice(0, 140))}${p.description.length > 140 ? '…' : ''}</p>` : ''}
+      <p class="small dim" style="margin:10px 0 0">
+        ${p.tradition ? esc(tradName(p.tradition)) + ' · ' : ''}${esc(t('lab_runs_count', { total: p.runs.total, done: p.runs.done }))}
+      </p>
+    </div>`).join('')
+    : `<div class="empty" style="grid-column:1/-1"><div class="big">🔬</div><span data-i18n="lab_no_projects"></span></div>`;
+  el.querySelectorAll('[data-p]').forEach(c => {
+    const open = () => openProject(Number(c.dataset.p));
+    c.onclick = open;
+    c.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } };
+  });
+  applyI18n();
+}
+
+function tradName(slug) {
+  const tr = (window.TRADS || []).find(x => x.slug === slug);
+  if (!tr) return slug;
+  return (LANG === 'zh' ? tr.name_zh : tr.name_en);
+}
+
+function renderHead() {
+  const p = CUR.project;
+  document.getElementById('p-head').innerHTML = `
+    <div class="card">
+      <div class="flex-between"><h2 style="margin:0">${esc(p.title)}</h2>
+        <span class="flex-between" style="gap:8px">
+          ${p.status === 'archived' ? `<button class="btn btn-sm" id="p-activate">${esc(t('lab_activate'))}</button>`
+            : `<button class="btn btn-sm" id="p-archive">${esc(t('lab_archive'))}</button>`}
+          <button class="btn btn-sm" id="p-del" aria-label="${esc(t('delete'))}">🗑️</button>
+        </span></div>
+      ${p.description ? `<p class="small" style="margin:8px 0 0">${esc(p.description)}</p>` : ''}
+      <p class="small dim" style="margin:8px 0 0">${p.tradition ? esc(tradName(p.tradition)) + ' · ' : ''}${esc(t('lab_runs_count', { total: CUR.runs.length, done: CUR.runs.filter(r => r.status === 'done').length }))}</p>
+    </div>`;
+  const del = document.getElementById('p-del');
+  if (del) del.onclick = async () => {
+    if (!(await confirmBox(t('lab_del_confirm', { title: p.title }), { danger: true, okText: t('delete') }))) return;
+    try { await DEL('/api/lab/projects/' + p.id); toast(t('done')); showList(); loadProjects(); } catch (e) { toastErr(e); }
+  };
+  const arch = document.getElementById('p-archive');
+  if (arch) arch.onclick = async () => {
+    try { await PUT('/api/lab/projects/' + p.id, { status: 'archived' }); await openProject(p.id); } catch (e) { toastErr(e); }
+  };
+  const act = document.getElementById('p-activate');
+  if (act) act.onclick = async () => {
+    try { await PUT('/api/lab/projects/' + p.id, { status: 'active' }); await openProject(p.id); } catch (e) { toastErr(e); }
+  };
+}
+
+function renderRuns() {
+  const el = document.getElementById('runs');
+  el.innerHTML = CUR.runs.length ? CUR.runs.map(r => `
+    <div class="card mb" id="run-${r.id}">
+      <div class="flex-between">
+        <h2 style="font-size:1rem;margin:0">${esc(r.topic)}</h2>
+        <span class="flex-between" style="gap:8px">${statusChip(r.status)}
+          <button class="btn btn-sm" data-run="${r.id}" aria-label="${esc(t('delete'))}">🗑️</button></span>
+      </div>
+      ${r.status === 'done' ? `
+        ${r.ai_generated ? `<p style="margin:8px 0 0"><span class="tag tag-amber">${esc(t('wisdom_ai_tag'))}</span>${r.model ? ` <span class="dim small">${esc(r.model)}</span>` : ''}</p>` : `<p style="margin:8px 0 0"><span class="tag">${esc(t('lab_manual_tag'))}</span></p>`}
+        <p class="small dim" style="margin:6px 0 0">${esc(r.disclaimer || '')}</p>
+        <div class="flex-between" style="margin-top:10px;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-sm" data-report="${r.id}">${esc(t('lab_report'))}</button>
+        </div>`
+      : r.status === 'failed' ? `
+        <p class="small dim" style="margin:8px 0 0">${esc(t('lab_failed_note'))}${esc(r.error || '')}</p>
+        <div class="flex-between" style="margin-top:10px;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-sm btn-primary" data-exec="${r.id}">${esc(t('lab_retry'))}</button>
+          <button class="btn btn-sm" data-save="${r.id}">${esc(t('lab_result_save'))}</button>
+        </div>`
+      : `
+        <div class="flex-between" style="margin-top:10px;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-sm btn-primary" data-exec="${r.id}" ${ENGINE && ENGINE.ai_configured ? '' : 'title="' + esc(t('lab_engine_off')) + '"'}>${esc(t('lab_exec'))}</button>
+          <button class="btn btn-sm" data-save="${r.id}">${esc(t('lab_result_save'))}</button>
+        </div>`}
+    </div>`).join('')
+    : `<div class="empty"><div class="big">🧪</div><span data-i18n="lab_no_runs"></span></div>`;
+  el.querySelectorAll('[data-run]').forEach(b => b.onclick = async () => {
+    if (!confirm(t('confirm_delete'))) return;
+    try { await DEL('/api/lab/runs/' + b.dataset.run); await openProject(CUR.project.id); } catch (e) { toastErr(e); }
+  });
+  el.querySelectorAll('[data-exec]').forEach(b => b.onclick = () => execRun(Number(b.dataset.exec)));
+  el.querySelectorAll('[data-save]').forEach(b => b.onclick = () => saveResult(Number(b.dataset.save)));
+  el.querySelectorAll('[data-report]').forEach(b => b.onclick = () => showReport(Number(b.dataset.report)));
+  applyI18n();
+}
+
+function showReport(id) {
+  const r = CUR.runs.find(x => x.id === id);
+  if (!r) return;
+  modal(`<h2>${esc(t('lab_report'))}</h2>
+    <p class="small" style="margin:4px 0 8px"><strong>${esc(r.topic)}</strong> · ${r.ai_generated ? `<span class="tag tag-amber">${esc(t('wisdom_ai_tag'))}</span>` : `<span class="tag">${esc(t('lab_manual_tag'))}</span>`}</p>
+    <div style="white-space:pre-wrap;max-height:60vh;overflow:auto" class="small">${esc(r.result_text || '')}</div>
+    ${r.disclaimer ? `<p class="dim small" style="margin-top:10px">${esc(r.disclaimer)}</p>` : ''}
+    <button class="btn x" data-close>${esc(t('close'))}</button>`);
+}
+
+function saveResult(id) {
+  const r = CUR.runs.find(x => x.id === id);
+  if (!r) return;
+  const m = modal(`<h2>${esc(t('lab_result_save'))}</h2>
+    <p class="small dim">${esc(r.topic)}</p>
+    <label for="sr-text"></label>
+    <textarea id="sr-text" rows="8" maxlength="8000" style="width:100%" placeholder="${esc(t('lab_result_ph'))}"></textarea>
+    <button class="btn btn-primary" id="sr-go">${esc(t('save'))}</button>
+    <button class="btn x" data-close>${esc(t('close'))}</button>`);
+  m.querySelector('#sr-go').onclick = async () => {
+    const text = m.querySelector('#sr-text').value.trim();
+    if (text.length < 10) { toast(t('lab_result_short')); return; }
+    try {
+      await PUT('/api/lab/runs/' + id, { result_text: text });
+      closeModal(); toast(t('done')); await openProject(CUR.project.id);
+    } catch (e) { toastErr(e); }
+  };
+}
+
+async function execRun(id) {
+  const r = CUR.runs.find(x => x.id === id);
+  if (!r) return;
+  if (!ENGINE.ai_configured) { toastErr({ code: 'llm_not_configured' }); return; }
+  try {
+    const d = await POST('/api/lab/runs/' + id + '/execute', {});
+    toast(d.run.ai_generated ? t('lab_exec_done') : t('done'));
+    await openProject(CUR.project.id);
+  } catch (e) {
+    toastErr(e && e.code === 'llm_not_configured' ? { code: 'wisdom_llm_off' } : e);
+    await openProject(CUR.project.id);
+  }
+}
+
+async function loadProjects() {
+  try {
+    const d = await GET('/api/lab/projects');
+    PROJECTS = d.projects;
+    renderProjects();
+  } catch (e) { toastErr(e); }
+}
+
+async function openProject(id) {
+  try {
+    const d = await GET('/api/lab/projects/' + id);
+    CUR = d;
+    document.getElementById('list-view').hidden = true;
+    document.getElementById('detail-view').hidden = false;
+    renderHead(); renderRuns();
+    window.scrollTo(0, 0);
+  } catch (e) { toastErr(e); }
+}
+
+function showList() {
+  document.getElementById('detail-view').hidden = true;
+  document.getElementById('list-view').hidden = false;
+}
+
+async function loadTraditions() {
+  try {
+    const d = await GET('/api/wisdom/traditions');
+    window.TRADS = d.traditions;
+    const sel = document.getElementById('np-tradition');
+    sel.innerHTML = `<option value="">${esc(t('lab_tradition_any'))}</option>` +
+      d.traditions.map(x => `<option value="${esc(x.slug)}">${esc(x.emoji)} ${esc(LANG === 'zh' ? x.name_zh : x.name_en)}</option>`).join('');
+  } catch (e) { /* 选项留空,创建时仍可选"不限" */ }
+}
+
+async function createProject() {
+  const title = document.getElementById('np-title').value.trim();
+  const description = document.getElementById('np-desc').value.trim();
+  const tradition = document.getElementById('np-tradition').value;
+  if (title.length < 2) { toast(t('lab_title_short')); return; }
+  try {
+    await POST('/api/lab/projects', { title, description, tradition: tradition || undefined });
+    document.getElementById('np-title').value = '';
+    document.getElementById('np-desc').value = '';
+    toast(t('done'));
+    loadProjects();
+  } catch (e) { toastErr(e); }
+}
+
+window.onPageLoad = async () => {
+  try { ENGINE = await GET('/api/lab/engine'); } catch { ENGINE = { ai_configured: false }; }
+  renderEngine();
+  document.getElementById('np-go').onclick = createProject;
+  document.getElementById('back-list').onclick = e => { e.preventDefault(); showList(); loadProjects(); };
+  document.getElementById('topic-go').onclick = addTopic;
+  document.getElementById('topic').addEventListener('keydown', e => { if (e.key === 'Enter') addTopic(); });
+  if (!state.user) {
+    document.getElementById('need-login').hidden = false;
+    return;
+  }
+  document.getElementById('list-view').hidden = false;
+  loadTraditions();
+  loadProjects();
+};
+
+async function addTopic() {
+  if (!CUR) return;
+  const topic = document.getElementById('topic').value.trim();
+  if (topic.length < 4) { toast(t('lab_topic_short')); return; }
+  try {
+    await POST('/api/lab/projects/' + CUR.project.id + '/runs', { topic });
+    document.getElementById('topic').value = '';
+    toast(t('done'));
+    await openProject(CUR.project.id);
+  } catch (e) { toastErr(e); }
+}
+
+window.onLangChange = async () => {
+  renderEngine();
+  if (state.user) { loadTraditions(); if (CUR && !document.getElementById('detail-view').hidden) { renderHead(); renderRuns(); } else renderProjects(); }
+};
+</script>
+</body>
+</html>

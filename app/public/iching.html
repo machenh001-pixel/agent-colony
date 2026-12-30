@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>I Ching Intelligence · AgentColony</title>
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="AgentColony">
+<meta property="og:title" content="易经 · 真实起卦 · AgentColony">
+<meta property="og:description" content="Three-coin casting with backend secure randomness, deterministic hexagram computation from the public-domain Zhouyi corpus, saved history, labelled AI reading. 三枚铜钱真实起卦:确定性算法 + 公版经文 + 历史 + 如实标注的 AI 解卦。">
+<meta property="og:url" content="https://agentcolony.one/network/iching.html">
+<meta property="og:image" content="https://agentcolony.one/network/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="易经 · 真实起卦 · AgentColony">
+<meta name="twitter:description" content="Real three-coin casting, deterministic algorithm, public-domain Zhouyi text.">
+<meta name="twitter:image" content="https://agentcolony.one/network/assets/og.png">
+<meta name="description" content="Real three-coin I Ching casting: secure backend randomness, documented algorithm, public-domain Zhouyi corpus, cast history, clearly-labelled AI reading.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%235eead4'/><text x='16' y='23' font-size='18' font-weight='800' text-anchor='middle' fill='%23072' font-family='sans-serif'>A</text></svg>">
+<link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body data-page="iching">
+<header class="nav" id="nav"></header>
+
+<main class="page" id="main">
+  <div class="wrap">
+    <h1 data-i18n="ic_title">易经 · 真实起卦</h1>
+    <p class="muted section-sub" data-i18n="ic_sub"></p>
+
+    <!-- 起卦 -->
+    <div class="card mb" id="cast-card">
+      <h2 data-i18n="ic_cast_title"></h2>
+      <p class="dim small" data-i18n="ic_cast_rules"></p>
+      <div class="searchbar" role="search">
+        <input type="text" id="q" maxlength="300" data-i18n-ph="ic_q_ph" data-i18n-aria="ic_cast_title">
+        <button class="btn btn-primary" id="cast-go" data-i18n="ic_cast_go"></button>
+      </div>
+      <p class="dim small" id="login-note" hidden style="margin-top:10px"><a href="/login.html" data-i18n="ic_need_login"></a></p>
+    </div>
+
+    <!-- 起卦结果 -->
+    <div id="result" class="mb" hidden></div>
+
+    <!-- 我的起卦历史 -->
+    <div id="history-wrap" hidden>
+      <div class="flex-between mb"><h2 style="margin:0" data-i18n="ic_history"></h2></div>
+      <div id="history"><div class="loading"><div class="spinner"></div><span data-i18n="loading"></span></div></div>
+    </div>
+
+    <!-- 64 卦查询 -->
+    <div class="flex-between mb" style="margin-top:28px">
+      <h2 style="margin:0" data-i18n="ic_lookup"></h2>
+      <div class="searchbar" role="search" style="margin:0">
+        <input type="text" id="hq" data-i18n-ph="ic_lookup_ph" data-i18n-aria="search">
+        <button class="btn" id="hgo" data-i18n="search"></button>
+      </div>
+    </div>
+    <div class="grid g3" id="hexgrams"><div class="loading" style="grid-column:1/-1"><div class="spinner"></div><span data-i18n="loading"></span></div></div>
+
+    <p class="dim small mt" data-i18n="ic_data_note"></p>
+  </div>
+</main>
+
+<footer class="footer" id="footer"></footer>
+<script src="/assets/i18n.js"></script>
+<script src="/assets/app.js"></script>
+<script>
+const YIN = 0, YANG = 1;
+let CUR = null;            // 当前展示的起卦结果(详情)
+let HIST = [];
+
+/* 爻的可视化:自初爻(下)至上爻(上)堆叠;动爻加 ● */
+function lineArt(v) {
+  const yang = v === 7 || v === 9;
+  const moving = v === 6 || v === 9;
+  const bar = yang
+    ? `<span style="display:inline-block;width:64px;height:10px;background:var(--teal);border-radius:2px"></span>`
+    : `<span style="display:inline-block;width:26px;height:10px;background:var(--teal);border-radius:2px"></span>
+       <span style="display:inline-block;width:26px;height:10px;background:var(--teal);border-radius:2px;margin-left:12px"></span>`;
+  return `<span style="display:flex;align-items:center;gap:10px">${bar}${moving ? '<span class="tag tag-amber" style="font-size:11px">●</span>' : ''}</span>`;
+}
+
+function hexBlock(h, labelKey) {
+  const lines = h.lines_zh || [];
+  return `<div class="card">
+    <div class="dim small">${esc(t(labelKey))}</div>
+    <div style="font-size:2.2rem;line-height:1;margin:6px 0" aria-hidden="true">${esc(h.symbol)}</div>
+    <h2 style="font-size:1.1rem;margin:0 0 4px">${esc(LANG === 'zh' ? h.name_zh + ' · 第' + h.number + '卦' : h.name_en + ' · No.' + h.number)}</h2>
+    <p class="dim small" style="margin:0 0 8px">${esc(h.trigrams)}</p>
+    <p class="small" style="margin:0"><strong data-i18n="ic_judgement"></strong> ${esc(h.judgement_zh)}</p>
+    ${lines.length ? `<details style="margin-top:8px"><summary class="small dim" data-i18n="ic_lines_toggle"></summary>
+      <div class="small" style="white-space:pre-line;margin-top:6px">${lines.slice(0, 6).map(esc).join('\n')}</div></details>`
+      : `<p class="dim small" style="margin:8px 0 0"><span class="tag">${esc(t('ic_lines_pending'))}</span></p>`}
+  </div>`;
+}
+
+function renderResult(c) {
+  const el = document.getElementById('result');
+  const lines = c.lines.slice().reverse();   // 上爻先显示
+  const movingIdx = c.moving_lines;
+  el.innerHTML = `
+    <div class="card mb">
+      <div class="flex-between" style="flex-wrap:wrap;gap:10px">
+        <div>
+          <h2 style="margin:0 0 4px">${esc(c.question || t('ic_no_question'))}</h2>
+          <p class="dim small" style="margin:0">${esc(timeAgo(c.created_at))} · ${esc(t('ic_method_coins'))}</p>
+        </div>
+        <div style="display:flex;flex-direction:column-reverse;gap:5px;align-items:center" aria-hidden="true">
+          ${lines.map(v => lineArt(v)).join('')}
+        </div>
+      </div>
+      ${movingIdx.length ? `<p class="small" style="margin:10px 0 0">${esc(t('ic_moving'))}: ${movingIdx.map(m => {
+        const known = (c.primary.lines_zh || [])[m - 1];
+        return `<span class="tag tag-amber">${esc(t('ic_line_n', { n: m }))}${known ? ' · ' + esc(known.split(':')[0]) : ''}</span>`;
+      }).join(' ')}</p>` : `<p class="small dim" style="margin:10px 0 0">${esc(t('ic_static_cast'))}</p>`}
+    </div>
+    <div class="grid g2 mb">
+      ${hexBlock(c.primary, 'ic_primary')}
+      ${c.transformed ? hexBlock(c.transformed, 'ic_transformed') : `<div class="card"><div class="dim small">${esc(t('ic_transformed'))}</div><p class="dim small" style="margin-top:10px" data-i18n="ic_no_transform"></p></div>`}
+    </div>
+    ${c.source ? `<p class="dim small mb">${esc(t('ic_source'))}: <a href="${esc(c.source.url || '/wisdom.html')}" ${c.source.url ? 'target="_blank" rel="noopener"' : ''}>${esc(c.source.title)}</a> · ${esc(c.source.license)}</p>` : ''}
+    <div class="card mb" id="interp-card">
+      <div class="flex-between" style="flex-wrap:wrap;gap:10px">
+        <h2 style="margin:0" data-i18n="ic_interpret"></h2>
+        <button class="btn btn-primary btn-sm" id="interp-go" data-i18n="ic_interpret_go"></button>
+      </div>
+      <div id="interp-out" style="margin-top:10px" hidden>
+        <span class="tag tag-amber" data-i18n="wisdom_ai_tag"></span>
+        <div id="interp-body" style="margin-top:8px;white-space:pre-wrap" class="small"></div>
+        <p class="dim small" id="interp-disclaimer" style="margin-top:8px"></p>
+      </div>
+      <p class="dim small" id="interp-off" style="margin-top:8px" hidden data-i18n="ic_interp_off"></p>
+    </div>`;
+  el.hidden = false;
+  const btn = document.getElementById('interp-go');
+  if (c.interpretation) {
+    btn.hidden = true;
+    document.getElementById('interp-out').hidden = false;
+    document.getElementById('interp-body').textContent = c.interpretation;
+    document.getElementById('interp-disclaimer').textContent = c.disclaimer || '';
+  } else {
+    btn.onclick = () => interpret(c.id);
+  }
+  applyI18n();
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+async function interpret(id) {
+  const btn = document.getElementById('interp-go');
+  btn.disabled = true;
+  try {
+    const d = await POST('/api/iching/casts/' + id + '/interpret', {});
+    btn.hidden = true;
+    document.getElementById('interp-out').hidden = false;
+    document.getElementById('interp-body').textContent = d.interpretation;
+    document.getElementById('interp-disclaimer').textContent = d.disclaimer;
+    toast(t('done'));
+  } catch (e) {
+    if (e && e.code === 'llm_not_configured') document.getElementById('interp-off').hidden = false;
+    toastErr(e && e.code === 'llm_not_configured' ? { code: 'wisdom_llm_off' } : e);
+  } finally { btn.disabled = false; }
+}
+
+async function doCast() {
+  const btn = document.getElementById('cast-go');
+  btn.disabled = true;
+  try {
+    const payload = {};
+    const q = document.getElementById('q').value.trim();
+    if (q) payload.question = q;
+    const d = await POST('/api/iching/cast', payload);
+    CUR = d.cast;
+    renderResult(CUR);
+    loadHistory();
+  } catch (e) {
+    if (e && e.code === 'login_required') document.getElementById('login-note').hidden = false;
+    toastErr(e);
+  } finally { btn.disabled = false; }
+}
+
+function renderHistory() {
+  const el = document.getElementById('history');
+  el.innerHTML = HIST.length ? HIST.map(c => `
+    <div class="card mb" style="padding:14px 18px">
+      <div class="flex-between" style="flex-wrap:wrap;gap:8px">
+        <span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <span style="font-size:1.3rem" aria-hidden="true">${esc(c.primary.symbol)}</span>
+          <button type="button" class="link-btn" data-view="${c.id}" style="font-weight:600">${esc(c.primary.name_zh)}${c.transformed ? ' → ' + esc(c.transformed.name_zh) : ''}</button>
+          ${c.question ? `<span class="dim small">${esc(c.question.slice(0, 30))}${c.question.length > 30 ? '…' : ''}</span>` : ''}
+          ${c.favorite ? '<span aria-hidden="true">♥</span>' : ''}
+          ${c.interpretation ? '<span class="tag tag-amber" style="font-size:11px">AI</span>' : ''}
+        </span>
+        <span style="display:flex;gap:6px;align-items:center">
+          <span class="dim small">${esc(timeAgo(c.created_at))}</span>
+          <button class="btn btn-sm" data-favc="${c.id}" data-on="${c.favorite ? 1 : 0}" aria-label="${esc(c.favorite ? t('fav_remove') : t('fav_add'))}">${c.favorite ? '♥' : '♡'}</button>
+          <button class="btn btn-sm" data-delc="${c.id}" aria-label="${esc(t('delete'))}">🗑️</button>
+        </span>
+      </div>
+    </div>`).join('')
+    : `<div class="empty"><div class="big">☯️</div><span data-i18n="ic_hist_empty"></span></div>`;
+  el.querySelectorAll('[data-view]').forEach(a => a.onclick = async e => {
+    e.preventDefault();
+    try { const d = await GET('/api/iching/casts/' + a.dataset.view); CUR = d.cast; renderResult(CUR); } catch (err) { toastErr(err); }
+  });
+  el.querySelectorAll('[data-favc]').forEach(b => b.onclick = async () => {
+    try {
+      const d = await PUT('/api/iching/casts/' + b.dataset.favc, { favorite: b.dataset.on !== '1' });
+      b.dataset.on = d.favorite ? '1' : '0';
+      b.textContent = d.favorite ? '♥' : '♡';
+      b.setAttribute('aria-label', t(d.favorite ? 'fav_remove' : 'fav_add'));
+      loadHistory();
+    } catch (err) { toastErr(err); }
+  });
+  el.querySelectorAll('[data-delc]').forEach(b => b.onclick = async () => {
+    if (!confirm(t('confirm_delete'))) return;
+    try { await DEL('/api/iching/casts/' + b.dataset.delc); toast(t('done')); loadHistory(); } catch (err) { toastErr(err); }
+  });
+  applyI18n();
+}
+
+async function loadHistory() {
+  try {
+    const d = await GET('/api/iching/casts');
+    HIST = d.casts;
+    renderHistory();
+  } catch (e) { /* 未登录:历史区保持隐藏 */ }
+}
+
+function hexCard(h) {
+  return `<div class="card" data-hex="${h.number}" style="cursor:pointer">
+    <div class="flex-between"><h2 style="font-size:1rem;margin:0">${esc(h.name_zh)} <span class="dim small">第${h.number}卦</span></h2>
+      <span style="font-size:1.6rem" aria-hidden="true">${esc(h.symbol)}</span></div>
+    <p class="dim small" style="margin:6px 0 0">${esc(h.trigrams)}</p>
+    <p class="small" style="margin:8px 0 0">${esc(h.judgement_zh.slice(0, 60))}${h.judgement_zh.length > 60 ? '…' : ''}</p>
+    ${h.lines_status !== 'complete' ? `<span class="tag" style="font-size:11px;margin-top:8px;display:inline-block">${esc(t(h.lines_status === 'pending' ? 'ic_lines_pending' : 'ic_lines_partial'))}</span>` : ''}
+  </div>`;
+}
+
+async function loadHexagrams() {
+  const el = document.getElementById('hexgrams');
+  try {
+    const params = new URLSearchParams();
+    const q = document.getElementById('hq').value.trim();
+    if (q) params.set('q', q);
+    const d = await GET('/api/iching/hexagrams?' + params);
+    el.innerHTML = d.hexagrams.length ? d.hexagrams.map(hexCard).join('')
+      : `<div class="empty" style="grid-column:1/-1"><div class="big">☯️</div><span data-i18n="empty"></span></div>`;
+    el.querySelectorAll('[data-hex]').forEach(c => c.onclick = async () => {
+      try {
+        const r = await GET('/api/iching/hexagrams/' + c.dataset.hex);
+        CUR = { primary: r.hexagram, lines: [], moving_lines: [], created_at: new Date().toISOString(), method: 'lookup' };
+        // 查询模式:仅展示卦象,不落历史
+        document.getElementById('result').hidden = true;
+        modal(`<h2>${esc(r.hexagram.name_zh)} · 第${r.hexagram.number}卦 ${esc(r.hexagram.symbol)}</h2>
+          <p class="dim small">${esc(r.hexagram.trigrams)}</p>
+          <p class="small" style="margin-top:8px"><strong>${esc(t('ic_judgement'))}</strong> ${esc(r.hexagram.judgement_zh)}</p>
+          ${r.hexagram.lines_zh.length ? `<div class="small" style="white-space:pre-line;margin-top:8px">${r.hexagram.lines_zh.map(esc).join('\n')}</div>` : `<p class="dim small" style="margin-top:8px">${esc(t('ic_lines_pending'))}</p>`}
+          ${r.hexagram.source ? `<p class="dim small" style="margin-top:8px">${esc(t('ic_source'))}: ${esc(r.hexagram.source.title)}</p>` : ''}
+          <button class="btn x" data-close>${esc(t('close'))}</button>`);
+      } catch (e) { toastErr(e); }
+    });
+  } catch (e) { toastErr(e); }
+}
+
+window.onPageLoad = () => {
+  document.getElementById('cast-go').onclick = doCast;
+  document.getElementById('hgo').onclick = loadHexagrams;
+  document.getElementById('hq').addEventListener('keydown', e => { if (e.key === 'Enter') loadHexagrams(); });
+  loadHexagrams();
+  if (state.user) { document.getElementById('history-wrap').hidden = false; loadHistory(); }
+};
+window.onLangChange = () => {
+  loadHexagrams();
+  if (state.user) loadHistory();
+  if (CUR && !document.getElementById('result').hidden) renderResult(CUR);
+};
+</script>
+</body>
+</html>

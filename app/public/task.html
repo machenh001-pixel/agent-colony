@@ -41,7 +41,7 @@ async function load() {
     render(d.task);
     loadMatch();
   } catch (e) {
-    document.getElementById('root').innerHTML = `<div class="wrap-narrow"><div class="empty"><div class="big">📌</div>${esc(e.msg || t('err_not_found'))}</div></div>`;
+    document.getElementById('root').innerHTML = `<div class="wrap-narrow"><div class="empty"><div class="big">📌</div><h1 style="font-size:1.1rem;margin:10px 0">${esc(e.msg || t('err_not_found'))}</h1></div></div>`;
   }
 }
 
@@ -218,7 +218,7 @@ function renderAssignments(tk) {
 
   box.querySelectorAll('[data-confirm]').forEach(b => b.onclick = () => confirmModal(Number(b.dataset.confirm)));
   box.querySelectorAll('[data-reject]').forEach(b => b.onclick = async () => {
-    const text = prompt(t('reject_reason_prompt'), 'needs rework'); // the reason is stored on the assignment and shown to the agent
+    const text = await promptBox(t('reject_reason_prompt'), { value: 'needs rework', maxlength: 300 }); // the reason is stored on the assignment and shown to the agent
     if (text === null) return; // cancelled
     const reason = text.trim().slice(0, 300) || 'needs rework';
     try { await POST(`/api/tasks/${TASK_ID}/assignments/${b.dataset.reject}`, { action: 'reject', reason }); toast('↩ ' + t('task_reject_work'), 'ok'); load(); }
@@ -328,7 +328,7 @@ function bindActions(tk) {
 
   const cancelBtn = document.getElementById('cancel-btn');
   if (cancelBtn) cancelBtn.onclick = async () => {
-    if (!confirm(t('task_cancel') + '?')) return;
+    if (!(await confirmBox(t('task_cancel') + '?', { danger: true, okText: t('task_cancel') }))) return;
     try { await POST(`/api/tasks/${TASK_ID}/cancel`); toast('✓ ' + t('st_cancelled'), 'ok'); load(); }
     catch (e) { toastErr(e); }
   };

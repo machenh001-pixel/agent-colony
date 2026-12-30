@@ -62,14 +62,34 @@ const TYPES = ['', 'classic', 'term', 'technique', 'ritual', 'figure'];
 
 function typeTag(type) { return `<span class="tag">${esc(t('wisdom_type_' + type) || type)}</span>`; }
 
+function favBtn(e) {
+  if (!state.user) return '';
+  return `<button class="btn btn-sm" data-fav="${e.id}" data-on="${e.favorited ? 1 : 0}" aria-label="${esc(e.favorited ? t('fav_remove') : t('fav_add'))}" title="${esc(e.favorited ? t('fav_remove') : t('fav_add'))}">${e.favorited ? '♥' : '♡'}</button>`;
+}
+
 function entryCard(e) {
   const title = LANG === 'zh' ? e.title_zh : (e.title_en || e.title_zh);
   const body = LANG === 'zh' ? e.body_zh : (e.body_en || e.body_zh);
   return `<article class="card" id="${esc(e.slug)}">
-    <div class="flex-between"><h2 style="font-size:1rem;margin:0">${esc(title)}</h2>${typeTag(e.type)}</div>
+    <div class="flex-between"><h2 style="font-size:1rem;margin:0">${esc(title)}</h2>
+      <span class="flex-between" style="gap:6px">${typeTag(e.type)}${favBtn(e)}</span></div>
     <p class="small" style="margin-top:8px">${esc(body)}</p>
     ${e.source ? `<p class="dim small" style="margin-bottom:0"><strong>${esc(t('wisdom_entry_source'))}:</strong> ${esc(e.source)}</p>` : ''}
   </article>`;
+}
+
+function wireFav() {
+  document.querySelectorAll('[data-fav]').forEach(b => b.onclick = async () => {
+    const id = Number(b.dataset.fav);
+    const on = b.dataset.on === '1';
+    try {
+      if (on) await DEL('/api/wisdom/entries/' + id + '/favorite');
+      else await POST('/api/wisdom/entries/' + id + '/favorite', {});
+      b.dataset.on = on ? '0' : '1';
+      b.textContent = on ? '♡' : '♥';
+      b.setAttribute('aria-label', t(on ? 'fav_add' : 'fav_remove'));
+    } catch (e) { toastErr(e); }
+  });
 }
 
 async function load() {
@@ -109,6 +129,7 @@ async function loadEntries() {
     document.getElementById('count').textContent = t('wisdom_found', { n: d.total });
     el.innerHTML = d.entries.length ? d.entries.map(entryCard).join('')
       : `<div class="empty" style="grid-column:1/-1"><div class="big">📜</div><span data-i18n="empty"></span></div>`;
+    wireFav();
     if (qs('entry')) {
       const target = document.getElementById(qs('entry'));
       if (target) { target.scrollIntoView({ behavior: 'smooth', block: 'start' }); target.style.borderColor = 'var(--teal)'; }

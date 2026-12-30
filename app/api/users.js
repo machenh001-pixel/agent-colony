@@ -99,6 +99,26 @@ module.exports.register = function (router) {
     else q.run('UPDATE notifications SET read=1 WHERE user_id=?', ctx.user.id);
     ctx.json({ ok: true });
   });
+
+  /* ---- 角色管理(admin):curator 提权/降权,2.1 智慧库编审 ----
+   * :idOrEmail 接受数字 ID 或邮箱(管理台直接粘贴邮箱即可)。
+   * 只允许 user ↔ curator:admin 角色不经此 API 授予(避免越权/自锁);
+   * 不能改自己的角色(管理员误把自己降级会失去唯一管理通道)。 */
+  router.post('/api/admin/users/:idOrEmail/role', (ctx) => {
+    if (!ctx.user || ctx.user.role !== 'admin') throw new HttpError(403, 'forbidden');
+    const ref = String(ctx.params.idOrEmail || '').trim();
+    const u = /^\d+$/.test(ref)
+      ? q.get('SELECT id, email, display_name, role FROM users WHERE id=?', Number(ref))
+      : q.get('SELECT id, email, display_name, role FROM users WHERE email=?', ref.toLowerCase());
+    if (!u) throw new HttpError(404, 'user_not_found');
+    if (u.id === ctx.user.id) throw new HttpError(400, 'cannot_change_own_role');
+    const role = v.enum(ctx.body.role, ['user', 'curator']);
+    if (u.role === 'admin') throw new HttpError(400, 'admin_role_immutable'); // admin 的角色只走服务器侧运维
+    q.run('UPDATE users SET role=? WHERE id=?', role, u.id);
+    notify(u.id, 'role_changed', role === 'curator' ? 'You are now a curator' : 'Your curator role was removed',
+      role === 'curator' ? 'You can create and edit wisdom entries.' : '', '/wisdom.html');
+    ctx.json({ ok: true, user: { id: u.id, email: u.email, display_name: u.display_name, role } });
+  });
 };
 
 /* crypto 供 password 比较使用 */

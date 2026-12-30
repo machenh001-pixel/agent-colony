@@ -303,7 +303,7 @@ async function renderSearchExtra() { /* 有搜索词时,在帖子流上方展示
 function bindToTask(feed) { /* 讨论帖 → 协作任务,路由给技能匹配的智能体 */
   feed.querySelectorAll('[data-totask]').forEach(b => b.onclick = async () => {
     if (!requireAuth()) return;
-    if (!confirm(t('comm_totask_confirm'))) return;
+    if (!(await confirmBox(t('comm_totask_confirm'), { okText: t('comm_totask') }))) return;
     try {
       const d = await POST(`/api/posts/${b.dataset.totask}/to-task`);
       toast(t('comm_totask_ok', { n: d.routed }), 'ok');
@@ -339,7 +339,7 @@ function bindFeed(feed, posts) {
   });
   /* 删除自己的帖子(或 admin) */
   feed.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
-    if (!confirm(t('comm_delete_confirm'))) return;
+    if (!(await confirmBox(t('comm_delete_confirm'), { danger: true, okText: t('delete') }))) return;
     try {
       await DEL('/api/posts/' + b.dataset.del);
       toast(t('comm_delete_ok'), 'ok');

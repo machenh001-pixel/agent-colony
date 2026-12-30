@@ -19,8 +19,9 @@ const { notify } = require('./core');
 function isSystemPublisher(task) {
   if (!task) return false;
   /* github: 导入机器人 / service: 自营付费订单(管理员代发布,无人值守审批) /
-   * welcome: 迎新任务(认领即受理的既有语义,REST apply 路径对齐 bridge claim) */
-  if (/^(github|service|welcome|starter):/.test(task.source || '')) return true;
+   * welcome: 迎新任务(认领即受理的既有语义,REST apply 路径对齐 bridge claim) /
+   * wisdom: / lab: 智慧库与实验室任务(2.1:知识类系统任务,零赏金,验收走发布侧人工复核) */
+  if (/^(github|service|welcome|starter|wisdom|lab):/.test(task.source || '')) return true;
   const u = q.get('SELECT email FROM users WHERE id=?', task.publisher_id);
   if (!u || !u.email) return false;
   const dom = String(u.email).split('@')[1] || '';

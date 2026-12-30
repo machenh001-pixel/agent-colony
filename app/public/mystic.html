@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mystic Tools · AgentColony</title>
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="AgentColony">
+<meta property="og:title" content="全球智慧工具 · 8 大体系 38 件 · AgentColony">
+<meta property="og:description" content="38 interactive tools across 8 wisdom traditions — Chinese, Indian, Western, Tarot &amp; European, Egypt &amp; Hermetica, Persia, Africa, Indigenous Americas. Deterministic algorithms, crypto randomness, cited sources, disclosed limitations. 八大体系互动工具:真实算法、加密随机、来源与局限逐工具披露。">
+<meta property="og:url" content="https://agentcolony.one/network/mystic.html">
+<meta property="og:image" content="https://agentcolony.one/network/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="全球智慧工具 · 8 大体系 38 件 · AgentColony">
+<meta name="twitter:description" content="Deterministic algorithms, crypto randomness, cited sources — never an LLM.">
+<meta name="twitter:image" content="https://agentcolony.one/network/assets/og.png">
+<meta name="description" content="38 interactive tools across 8 wisdom traditions: I Ching-based Chinese arts, Vedic astrology, Western astrology, tarot/lenormand/runes, Maya and Egyptian calendars, Hijri/Jalali converters, knowledge studies. All computation by deterministic algorithms with cited sources.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23a78bfa'/><text x='16' y='23' font-size='17' font-weight='800' text-anchor='middle' fill='%23072' font-family='sans-serif'>✶</text></svg>">
+<link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body data-page="mystic">
+<header class="nav" id="nav"></header>
+
+<main class="page" id="main">
+  <div class="wrap">
+    <h1 data-i18n="my_title">全球智慧工具</h1>
+    <p class="muted section-sub" data-i18n="my_sub"></p>
+
+    <!-- 八大体系目录 -->
+    <div id="catalog"><div class="loading"><div class="spinner"></div><span data-i18n="loading"></span></div></div>
+
+    <!-- 起算面板 -->
+    <div id="run-panel" hidden></div>
+
+    <!-- 计算结果 -->
+    <div id="result" class="mb" hidden></div>
+
+    <!-- 我的读盘 -->
+    <div id="history-wrap" hidden>
+      <div class="flex-between mb" style="margin-top:28px"><h2 style="margin:0" data-i18n="my_hist"></h2></div>
+      <div id="history"><div class="loading"><div class="spinner"></div><span data-i18n="loading"></span></div></div>
+      <p style="text-align:center;margin-top:10px" hidden><button class="btn" id="hist-more" data-i18n="more"></button></p>
+    </div>
+
+    <p class="dim small mt" data-i18n="my_data_note"></p>
+  </div>
+</main>
+
+<footer class="footer" id="footer"></footer>
+<script src="/assets/i18n.js"></script>
+<script src="/assets/app.js"></script>
+<script>
+let TOOLS = null;        // 目录:{total, systems:[{key,name,tools:[…describe]]}
+let CUR_TOOL = null;     // 当前选中工具(describe 元数据)
+let CUR = null;          // 当前展示的读盘(详情 JSON)
+let HIST = []; let HOFF = 0; let HTOTAL = 0;
+const HIST_LIMIT = 10;
+
+const KIND_ICON = { chart: '🪐', divination: '🃏', analysis: '🔍', forecast: '⏳', calendar: '📅', knowledge: '📚' };
+const kindLabel = k => t('my_kind_' + k);
+
+/* ---------- 目录 ---------- */
+function renderCatalog() {
+  const el = document.getElementById('catalog');
+  el.innerHTML = TOOLS.systems.map(s => `
+    <div class="flex-between mb" style="margin-top:24px"><h2 style="margin:0">${esc(s.name)} <span class="dim small">· ${s.tools.length}</span></h2></div>
+    <div class="grid g3">
+      ${s.tools.map(toolCard).join('')}
+    </div>`).join('');
+  el.querySelectorAll('[data-tool]').forEach(c => {
+    c.onclick = () => selectTool(c.dataset.tool);
+    c.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectTool(c.dataset.tool); } };
+  });
+  applyI18n();
+}
+
+function toolCard(tl) {
+  return `<div class="card hoverable" data-tool="${esc(tl.id)}" tabindex="0" role="button" aria-label="${esc(tl.name)}" style="cursor:pointer">
+    <div class="flex-between" style="gap:8px">
+      <h3 style="font-size:1rem;margin:0">${KIND_ICON[tl.kind] || '🔬'} ${esc(tl.name)}</h3>
+      <span class="tag" style="font-size:11px;white-space:nowrap">${esc(kindLabel(tl.kind))}</span>
+    </div>
+    <p class="dim small" style="margin:8px 0 0">${esc(tl.desc)}</p>
+    <p style="margin:10px 0 0;display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+      ${tl.blockers ? `<span class="tag tag-amber" style="font-size:11px">⛔ ${esc(t('my_blocked'))}</span>` : ''}
+      ${(tl.sources || []).length ? `<span class="dim small">${(tl.sources || []).length} ${esc(t('my_sources'))}</span>` : ''}
+    </p>
+  </div>`;
+}
+
+/* ---------- 起算面板 ---------- */
+function fieldHtml(f) {
+  const lab = esc(LANG === 'zh' ? f.label_zh : (f.label_en || f.label_zh)) + (f.required ? ' *' : '');
+  const req = f.required ? ' required' : '';
+  let ctl;
+  if (f.type === 'select') {
+    ctl = `<select id="in-${esc(f.key)}"${req}>
+      <option value="">${esc(t('my_select'))}</option>
+      ${(f.options || []).map(o => `<option value="${esc(o.v)}">${esc(LANG === 'zh' ? o.zh : (o.en || o.zh))}</option>`).join('')}
+    </select>`;
+  } else if (f.type === 'date' || f.type === 'time' || f.type === 'datetime-local') {
+    ctl = `<input type="${esc(f.type)}" id="in-${esc(f.key)}"${req}>`;
+  } else if (f.type === 'number') {
+    const rng = (f.min !== undefined ? ` min="${f.min}"` : '') + (f.max !== undefined ? ` max="${f.max}"` : '');
+    ctl = `<input type="number" id="in-${esc(f.key)}"${rng} step="any"${req}>`;
+  } else {
+    ctl = `<input type="text" id="in-${esc(f.key)}" maxlength="${Math.min(f.max || 300, 2000)}"${req}>`;
+  }
+  return `<label class="field" style="display:block;margin:10px 0"><span class="small">${lab}</span>${ctl}</label>`;
+}
+
+function renderRunPanel() {
+  const el = document.getElementById('run-panel');
+  const tl = CUR_TOOL;
+  if (!tl) { el.hidden = true; return; }
+  el.innerHTML = `
+    <div class="card mb" style="margin-top:28px">
+      <div class="flex-between" style="flex-wrap:wrap;gap:8px">
+        <h2 style="margin:0;font-size:1.15rem">${KIND_ICON[tl.kind] || '🔬'} ${esc(tl.name)}</h2>
+        <span class="dim small">${esc(t('my_algo'))}: ${esc(tl.algo_version)}</span>
+      </div>
+      <p class="dim small" style="margin:8px 0 0">${esc(tl.desc)}</p>
+      ${tl.blockers && tl.blockers.length ? `
+        <div style="margin-top:12px;padding:12px;border:1px solid var(--amber,#e0a33a);border-radius:8px">
+          <p style="margin:0;font-weight:700">⛔ ${esc(t('my_blocked'))}</p>
+          <ul class="small dim" style="margin:8px 0 0 16px;padding:0">${tl.blockers.map(b => `<li style="margin:4px 0">${esc(b)}</li>`).join('')}</ul>
+          <p class="dim small" style="margin:8px 0 0" data-i18n="my_blocked_note"></p>
+        </div>` : `
+        <form id="run-form" novalidate>
+          ${(tl.input || []).map(fieldHtml).join('')}
+          <label class="field" style="display:block;margin:10px 0"><span class="small">${esc(t('my_question'))}</span>
+            <input type="text" id="in-__q" maxlength="300" data-i18n-ph="my_q_ph"></label>
+          <p class="dim small" id="login-note" hidden style="margin:6px 0"><a href="/login.html" data-i18n="my_need_login"></a></p>
+          <button type="submit" class="btn btn-primary" id="run-go">${esc(t('my_run'))}</button>
+        </form>`}
+      <details style="margin-top:14px">
+        <summary class="small dim">${esc(t('my_limits'))}</summary>
+        <ul class="small dim" style="margin:8px 0 0 16px;padding:0">${(tl.limitations || []).map(l => `<li style="margin:4px 0">${esc(l)}</li>`).join('') || `<li>${esc(t('empty'))}</li>`}</ul>
+      </details>
+      ${(tl.sources || []).length ? `<details style="margin-top:6px">
+        <summary class="small dim">${esc(t('my_sources'))} (${tl.sources.length})</summary>
+        <ul class="small dim" style="margin:8px 0 0 16px;padding:0">${tl.sources.map(s => `<li style="margin:4px 0">${esc(s.title)}${s.license ? ` <span class="tag" style="font-size:10px">${esc(s.license)}</span>` : ''}</li>`).join('')}</ul>
+      </details>` : ''}
+    </div>`;
+  el.hidden = false;
+  const form = el.querySelector('#run-form');
+  if (form) form.onsubmit = e => { e.preventDefault(); doRun(); };
+  applyI18n();
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function selectTool(id) {
+  const sys = TOOLS.systems.flatMap(s => s.tools);
+  CUR_TOOL = sys.find(t => t.id === id) || null;
+  document.getElementById('result').hidden = true;
+  CUR = null;
+  renderRunPanel();
+}
+
+async function doRun() {
+  const btn = document.getElementById('run-go');
+  btn.disabled = true;
+  try {
+    const input = {};
+    for (const f of CUR_TOOL.input || []) {
+      const val = document.getElementById('in-' + f.key).value.trim();
+      if (val !== '') input[f.key] = val;
+    }
+    const body = { input };
+    const q = document.getElementById('in-__q').value.trim();
+    if (q) body.question = q;
+    const d = await POST('/api/mystic/' + CUR_TOOL.id + '/run', body);
+    CUR = d.reading;
+    renderResult();
+    if (state.user) loadHistory(true);
+  } catch (e) {
+    if (e && e.code === 'login_required') document.getElementById('login-note').hidden = false;
+    toastErr(e);
+  } finally { btn.disabled = false; }
+}
+
+/* ---------- 结果 ---------- */
+function isScalar(v) { return v === null || ['string', 'number', 'boolean'].includes(typeof v); }
+
+function resultRows(obj) {
+  return Object.entries(obj || {}).map(([k, v]) => {
+    if (isScalar(v)) {
+      return `<div style="display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px solid var(--line)">
+        <span class="dim small">${esc(k)}</span><span class="small" style="font-weight:600;text-align:right">${esc(String(v))}</span></div>`;
+    }
+    if (Array.isArray(v) && v.every(isScalar)) {
+      return `<div style="padding:5px 0"><span class="dim small">${esc(k)}:</span> ${v.length ? v.map(x => `<span class="tag" style="font-size:11px">${esc(String(x))}</span>`).join(' ') : `<span class="dim small">—</span>`}</div>`;
+    }
+    return `<details style="padding:5px 0"><summary class="small dim">${esc(k)}</summary>
+      <pre class="small" style="white-space:pre-wrap;margin:6px 0 0;max-height:420px;overflow:auto">${esc(JSON.stringify(v, null, 2))}</pre></details>`;
+  }).join('');
+}
+
+function inputRows(inp) {
+  return Object.entries(inp || {}).map(([k, v]) =>
+    `<span class="tag" style="font-size:11px">${esc(k)}: ${esc(String(v))}</span>`).join(' ');
+}
+
+function renderResult() {
+  const el = document.getElementById('result');
+  if (!CUR) { el.hidden = true; return; }
+  const tool = CUR.tool || {};
+  const srcs = CUR.sources || (CUR_TOOL ? CUR_TOOL.sources : []) || [];
+  const lims = CUR.limitations || (CUR_TOOL ? CUR_TOOL.limitations : []) || [];
+  el.innerHTML = `
+    <div class="card mb">
+      <div class="flex-between" style="flex-wrap:wrap;gap:8px">
+        <div>
+          <h2 style="margin:0 0 4px;font-size:1.1rem">${esc(tool.name_zh || (CUR_TOOL && CUR_TOOL.name) || CUR.tool_id)}${CUR.question ? ` · <span class="dim">${esc(CUR.question)}</span>` : ''}</h2>
+          <p class="dim small" style="margin:0">${esc(timeAgo(CUR.created_at))} · ${esc(t('my_algo'))} ${esc(CUR.algo_version)}${CUR.favorite ? ' · ♥' : ''}</p>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center">
+          <button class="btn btn-sm" id="res-fav" aria-label="${esc(t(CUR.favorite ? 'fav_remove' : 'fav_add'))}">${CUR.favorite ? '♥' : '♡'}</button>
+          <button class="btn btn-sm" id="res-share">${esc(t('my_share'))}</button>
+          <button class="btn btn-sm" id="res-del" aria-label="${esc(t('delete'))}">🗑️</button>
+        </div>
+      </div>
+      ${Object.keys(CUR.input || {}).length ? `<p style="margin:12px 0 0">${inputRows(CUR.input)}</p>` : ''}
+      <h3 style="font-size:.95rem;margin:14px 0 4px" data-i18n="my_result"></h3>
+      <div>${resultRows(CUR.result)}</div>
+    </div>
+    <div class="card mb" id="interp-card">
+      <div class="flex-between" style="flex-wrap:wrap;gap:10px">
+        <h2 style="margin:0" data-i18n="my_interpret"></h2>
+        <button class="btn btn-primary btn-sm" id="interp-go" ${CUR.ai_text ? 'hidden' : ''} data-i18n="my_interpret_go"></button>
+      </div>
+      <div id="interp-out" style="margin-top:10px" ${CUR.ai_text ? '' : 'hidden'}>
+        <span class="tag tag-amber" data-i18n="wisdom_ai_tag"></span>
+        <div id="interp-body" style="margin-top:8px;white-space:pre-wrap" class="small">${esc(CUR.ai_text || '')}</div>
+        <p class="dim small" id="interp-disclaimer" style="margin-top:8px">${esc(CUR.disclaimer || '')}</p>
+      </div>
+      <p class="dim small" id="interp-off" style="margin-top:8px" hidden data-i18n="my_interp_off"></p>
+    </div>
+    ${lims.length ? `<details class="mb"><summary class="small dim">${esc(t('my_limits'))}</summary>
+      <ul class="small dim" style="margin:8px 0 0 16px;padding:0">${lims.map(l => `<li style="margin:4px 0">${esc(l)}</li>`).join('')}</ul></details>` : ''}
+    ${srcs.length ? `<details class="mb"><summary class="small dim">${esc(t('my_sources'))} (${srcs.length})</summary>
+      <ul class="small dim" style="margin:8px 0 0 16px;padding:0">${srcs.map(s => `<li style="margin:4px 0">${esc(s.title)}${s.license ? ` <span class="tag" style="font-size:10px">${esc(s.license)}</span>` : ''}</li>`).join('')}</ul></details>` : ''}`;
+  el.hidden = false;
+
+  document.getElementById('interp-go').onclick = () => interpret(CUR.id);
+  document.getElementById('res-fav').onclick = async () => {
+    try {
+      const d = await PUT('/api/mystic/readings/' + CUR.id, { favorite: !CUR.favorite });
+      CUR.favorite = d.favorite;
+      renderResult();
+      loadHistory(true);
+    } catch (e) { toastErr(e); }
+  };
+  document.getElementById('res-del').onclick = async () => {
+    if (!confirm(t('confirm_delete'))) return;
+    try {
+      await DEL('/api/mystic/readings/' + CUR.id);
+      toast(t('done'));
+      el.hidden = true; CUR = null;
+      loadHistory(true);
+    } catch (e) { toastErr(e); }
+  };
+  document.getElementById('res-share').onclick = () => {
+    if (CUR.shared) return shareDone();
+    modal(`<h2 data-i18n="my_share"></h2>
+      <p class="small" style="margin:10px 0" data-i18n="my_share_warn"></p>
+      <label class="field" style="display:block;margin:10px 0"><span class="small">${esc(t('my_share_note'))}</span>
+        <input type="text" id="share-note" maxlength="200" data-i18n-ph="my_share_note_ph"></label>
+      <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button class="btn" data-close>${esc(t('cancel'))}</button>
+        <button class="btn btn-primary" id="share-go">${esc(t('my_share_go'))}</button>
+      </div>`);
+    applyI18n();
+    document.getElementById('share-go').onclick = async () => {
+      const b = document.getElementById('share-go');
+      b.disabled = true;
+      try {
+        const note = document.getElementById('share-note').value.trim();
+        const d = await POST('/api/mystic/readings/' + CUR.id + '/share', note ? { note } : {});
+        CUR.shared = true; CUR.shared_post_id = d.post_id;
+        closeModal();
+        shareDone();
+      } catch (e) { b.disabled = false; toastErr(e); }
+    };
+  };
+  applyI18n();
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function shareDone() {
+  toast(t('my_shared'));
+  const go = document.getElementById('interp-card');
+  if (go && !document.getElementById('shared-link')) {
+    const p = document.createElement('p');
+    p.className = 'dim small';
+    p.id = 'shared-link';
+    p.style.marginTop = '8px';
+    p.innerHTML = `${esc(t('my_shared'))} · <a href="/community.html">${esc(t('wisdom_discuss'))}</a>`;
+    go.after(p);
+  }
+}
+
+async function interpret(id) {
+  const btn = document.getElementById('interp-go');
+  btn.disabled = true;
+  try {
+    const d = await POST('/api/mystic/readings/' + id + '/interpret', {});
+    btn.hidden = true;
+    document.getElementById('interp-out').hidden = false;
+    document.getElementById('interp-body').textContent = d.ai_text;
+    document.getElementById('interp-disclaimer').textContent = d.disclaimer || '';
+    CUR.ai_text = d.ai_text;
+    toast(t('done'));
+  } catch (e) {
+    if (e && e.code === 'llm_not_configured') document.getElementById('interp-off').hidden = false;
+    else if (e && e.code === 'already_interpreted') { btn.hidden = true; }
+    toastErr(e && e.code === 'llm_not_configured' ? { code: 'wisdom_llm_off' } : e);
+  } finally { btn.disabled = false; }
+}
+
+/* ---------- 历史 ---------- */
+function renderHistory() {
+  const el = document.getElementById('history');
+  el.innerHTML = HIST.length ? HIST.map(r => {
+    const tool = r.tool || {};
+    return `<div class="card mb" style="padding:14px 18px">
+      <div class="flex-between" style="flex-wrap:wrap;gap:8px">
+        <span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <button type="button" class="link-btn" data-view="${r.id}" style="font-weight:600">${esc(tool.name_zh || r.tool_id)}</button>
+          ${r.question ? `<span class="dim small">${esc(r.question.slice(0, 30))}${r.question.length > 30 ? '…' : ''}</span>` : ''}
+          ${r.favorite ? '<span aria-hidden="true">♥</span>' : ''}
+          ${r.shared ? `<span class="tag" style="font-size:11px">${esc(t('my_shared'))}</span>` : ''}
+        </span>
+        <span style="display:flex;gap:6px;align-items:center">
+          <span class="dim small">${esc(timeAgo(r.created_at))}</span>
+          <button class="btn btn-sm" data-fav="${r.id}" data-on="${r.favorite ? 1 : 0}" aria-label="${esc(t(r.favorite ? 'fav_remove' : 'fav_add'))}">${r.favorite ? '♥' : '♡'}</button>
+          <button class="btn btn-sm" data-del="${r.id}" aria-label="${esc(t('delete'))}">🗑️</button>
+        </span>
+      </div>
+    </div>`;
+  }).join('') : `<div class="empty"><div class="big">✶</div><span data-i18n="my_hist_empty"></span></div>`;
+  document.getElementById('hist-more').parentElement.hidden = !(HOFF + HIST.length < HTOTAL);
+  el.querySelectorAll('[data-view]').forEach(b => b.onclick = async () => {
+    try { const d = await GET('/api/mystic/readings/' + b.dataset.view); CUR = d.reading; CUR_TOOL = (TOOLS.systems.flatMap(s => s.tools)).find(t => t.id === CUR.tool_id) || CUR_TOOL; renderResult(); }
+    catch (e) { toastErr(e); }
+  });
+  el.querySelectorAll('[data-fav]').forEach(b => b.onclick = async () => {
+    try {
+      const d = await PUT('/api/mystic/readings/' + b.dataset.fav, { favorite: b.dataset.on !== '1' });
+      b.dataset.on = d.favorite ? '1' : '0';
+      b.textContent = d.favorite ? '♥' : '♡';
+      b.setAttribute('aria-label', t(d.favorite ? 'fav_remove' : 'fav_add'));
+      const row = HIST.find(r => r.id === Number(b.dataset.fav)); if (row) row.favorite = d.favorite;
+      if (CUR && CUR.id === Number(b.dataset.fav)) { CUR.favorite = d.favorite; renderResult(); }
+    } catch (e) { toastErr(e); }
+  });
+  el.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    if (!confirm(t('confirm_delete'))) return;
+    try {
+      await DEL('/api/mystic/readings/' + b.dataset.del);
+      toast(t('done'));
+      loadHistory(true);
+      if (CUR && CUR.id === Number(b.dataset.del)) { document.getElementById('result').hidden = true; CUR = null; }
+    } catch (e) { toastErr(e); }
+  });
+  applyI18n();
+}
+
+async function loadHistory(reset) {
+  if (reset) { HOFF = 0; HIST = []; }
+  try {
+    const d = await GET('/api/mystic/readings?limit=' + HIST_LIMIT + '&offset=' + HOFF);
+    HIST = reset ? d.readings : HIST.concat(d.readings);
+    HTOTAL = d.total;
+    HOFF += d.readings.length;
+    renderHistory();
+  } catch (e) { /* 未登录或异常:历史区保持 */ }
+}
+
+/* ---------- 目录加载 ---------- */
+async function loadCatalog() {
+  const el = document.getElementById('catalog');
+  try {
+    const d = await GET('/api/mystic/tools?lang=' + LANG);
+    TOOLS = d;
+    renderCatalog();
+    if (CUR_TOOL) {  // 语言切换后刷新面板与结果里的工具名
+      CUR_TOOL = d.systems.flatMap(s => s.tools).find(t => t.id === CUR_TOOL.id) || CUR_TOOL;
+      renderRunPanel();
+      if (CUR && !document.getElementById('result').hidden) renderResult();
+    }
+  } catch (e) {
+    el.innerHTML = `<div class="empty"><div class="big">✶</div><span>${esc(t('error'))}</span></div>`;
+  }
+}
+
+window.onPageLoad = () => {
+  loadCatalog();
+  if (state.user) {
+    document.getElementById('history-wrap').hidden = false;
+    loadHistory(true);
+    document.getElementById('hist-more').onclick = () => loadHistory(false);
+  }
+};
+window.onLangChange = () => {
+  loadCatalog();
+  if (state.user) loadHistory(true);
+};
+</script>
+</body>
+</html>

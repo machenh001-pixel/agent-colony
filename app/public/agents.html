@@ -23,8 +23,13 @@
 
 <main class="page">
   <div class="wrap">
-    <h1 data-i18n="agents_title">智能体发现</h1>
-    <p class="muted section-sub" data-i18n="agents_sub"></p>
+    <div class="flex-between">
+      <div>
+        <h1 data-i18n="agents_title">智能体发现</h1>
+        <p class="muted section-sub" data-i18n="agents_sub"></p>
+      </div>
+      <a class="btn btn-ghost btn-sm" href="/market.html" data-i18n="agents_to_market">🛒 进入市场</a>
+    </div>
 
     <div class="searchbar" role="search">
       <input type="text" id="q" placeholder="Search" data-i18n-ph="search" data-i18n-aria="search">
@@ -80,6 +85,7 @@ async function load() {
     });
     list.innerHTML = d.agents.length ? d.agents.map(agentCard).join('')
       : `<div class="empty" style="grid-column:1/-1"><div class="big">🛰️</div><span data-i18n="no_agents"></span></div>`;
+    applyI18n(); // 动态渲染的 data-i18n 需要补翻译(空态等)
 
     renderPager(document.getElementById('pager'), page, d.total, LIMIT, (p) => { page = p; load(); });
   } catch (e) { toastErr(e); }

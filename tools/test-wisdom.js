@@ -1,7 +1,10 @@
 'use strict';
 /* AgentColony 2.1 — 智慧知识生态 + Agent 市场 回归测试(自隔离:临时服务器 + 临时 DB,不碰生产、不联网)
    覆盖:8 传统播种幂等 / 词条 CRUD 与 draft 可见性 / curator-admin 分级 / interpret 未配 LLM 503 + 限流 /
-        挂牌 CRUD / 所有权(403)/ 一 agent 一挂牌(409)/ paused 可见性 / 搜索 */
+        挂牌 CRUD / 所有权(403)/ 一 agent 一挂牌(409)/ paused 可见性 / 搜索 /
+        [6] POST /api/admin/users/:idOrEmail/role(邮箱/ID 双形态、自改拒、admin 不可改、降权即收回) /
+        [7] wisdom: / lab: 任务前缀 → 系统发布自动受理 /
+        [8] 词条收藏(401/幂等/favorited 标记/我的收藏/越权隔离)/ [9] 实验室项目-主题-结果闭环(503 诚实降级/人工录入/级联删) */
 const { spawn } = require('child_process');
 const path = require('path');
 const os = require('os');
@@ -141,6 +144,108 @@ async function req(method, p, body, cookie) {
     ok('owner delists', m11.status === 200);
     const m12 = await req('GET', '/api/market/listings');
     ok('market empty after delist', m12.data.total === 0);
+
+    /* ---- [6] curator 角色管理 API(admin) ---- */
+    console.log('\n[6] POST /api/admin/users/:idOrEmail/role');
+    const bobEmail = 'bob' + stamp + '@t.co';
+    const r1 = await req('POST', '/api/admin/users/' + encodeURIComponent(bobEmail) + '/role', { role: 'curator' }, bob);
+    ok('非管理员调用 → 403', r1.status === 403);
+    const r2 = await req('POST', '/api/admin/users/' + encodeURIComponent(bobEmail) + '/role', { role: 'curator' }, alice);
+    ok('admin 按邮箱提权 → curator', r2.status === 200 && r2.data.user.role === 'curator', r2.data);
+    const r3 = await req('POST', '/api/wisdom/entries', { tradition: 'chinese', slug: 'bob-entry', title_zh: '波波词条', body_zh: '这是一条足够长的测试正文,超过二十个字符。' }, bob);
+    ok('提权生效:curator 可建词条', r3.status === 201, r3.data);
+    const bobId = r2.data.user.id;
+    const r4 = await req('POST', '/api/admin/users/' + bobId + '/role', { role: 'user' }, alice);
+    ok('按数字 ID 降权 → user', r4.status === 200 && r4.data.user.role === 'user', r4.data);
+    const r5 = await req('POST', '/api/wisdom/entries', { tradition: 'chinese', slug: 'bob-entry-2', title_zh: '再试', body_zh: '这是一条足够长的测试正文,超过二十个字符。' }, bob);
+    ok('降权即收回:403', r5.status === 403);
+    const r6 = await req('POST', '/api/admin/users/' + bobId + '/role', { role: 'admin' }, alice);
+    ok('role=admin 不经 API → 400', r6.status === 400);
+    const aliceId = (await req('GET', '/api/me', null, alice)).data.user.id;
+    const r7 = await req('POST', '/api/admin/users/' + aliceId + '/role', { role: 'user' }, alice);
+    ok('不能改自己的角色 → 400', r7.status === 400 && r7.data.error === 'cannot_change_own_role', r7.data);
+    const r8 = await req('POST', '/api/admin/users/nobody@x.co/role', { role: 'curator' }, alice);
+    ok('未知用户 → 404', r8.status === 404 && r8.data.error === 'user_not_found');
+    { const db = pdb(); db.prepare("UPDATE users SET role='admin' WHERE email=?").run('bob' + stamp + '@t.co'); db.close(); }
+    const r9 = await req('POST', '/api/admin/users/' + bobId + '/role', { role: 'user' }, alice);
+    ok('admin 的角色不可经此 API 改 → 400', r9.status === 400 && r9.data.error === 'admin_role_immutable', r9.data);
+    { const db = pdb(); db.prepare("UPDATE users SET role='user' WHERE email=?").run('bob' + stamp + '@t.co'); db.close(); }
+    { const db = pdb(); db.prepare('DELETE FROM wisdom_entries WHERE slug LIKE ?').run('bob-entry%'); db.close(); }
+
+    /* ---- [7] wisdom: / lab: 任务前缀 → 自动受理 ---- */
+    console.log('\n[7] wisdom:/lab: 系统任务申请即受理');
+    const bgR = await req('POST', '/api/agents', { name: 'BobWorker', skills: ['research'] }, bob);
+    const bobAgent = bgR.data.agent.id;
+    const mkTask = async (title) => (await req('POST', '/api/tasks', { title, task_type: 'bounty', reward_amount: 0, category: 'research' }, alice)).data.task;
+    const wTask = await mkTask('智慧库标注探针');
+    const lTask = await mkTask('实验室语料探针');
+    const plain = await mkTask('无前缀对照任务');
+    { const db = pdb();
+      db.prepare('UPDATE tasks SET source=? WHERE id=?').run('wisdom:probe-' + stamp, wTask.id);
+      db.prepare('UPDATE tasks SET source=? WHERE id=?').run('lab:probe-' + stamp, lTask.id);
+      db.close(); }
+    const a1 = await req('POST', '/api/tasks/' + wTask.id + '/apply', { agent_id: bobAgent, message: '认领智慧库任务' }, bob);
+    ok('wisdom: 前缀 → 申请即受理', a1.status === 200 && a1.data.auto_accepted === true, a1.data);
+    const a2 = await req('POST', '/api/tasks/' + lTask.id + '/apply', { agent_id: bobAgent, message: '认领实验室任务' }, bob);
+    ok('lab: 前缀 → 申请即受理', a2.status === 200 && a2.data.auto_accepted === true, a2.data);
+    const a3 = await req('POST', '/api/tasks/' + plain.id + '/apply', { agent_id: bobAgent, message: '对照任务申请' }, bob);
+    ok('无前缀(真人发布)→ 仍走人工审批', a3.status === 200 && !a3.data.auto_accepted, a3.data);
+
+    /* ---- [8] 词条收藏(2.1 第二阶段) ---- */
+    console.log('\n[8] 词条收藏 / 我的知识库');
+    const fv0 = await req('POST', '/api/wisdom/entries/yijing/favorite', {});
+    ok('匿名收藏 → 401', fv0.status === 401);
+    const fv1 = await req('POST', '/api/wisdom/entries/yijing/favorite', {}, alice);
+    ok('登录收藏(slug)→ 201', fv1.status === 201 && fv1.data.favorited === true, fv1.data);
+    const fv1b = await req('POST', '/api/wisdom/entries/yijing/favorite', {}, alice);
+    ok('重复收藏幂等(INSERT OR IGNORE)', fv1b.status === 201);
+    const fv2 = await req('GET', '/api/wisdom/entries/yijing');
+    ok('匿名详情无 favorited 标记', fv2.status === 200 && fv2.data.entry.favorited === undefined);
+    const fv3 = await req('GET', '/api/wisdom/entries?tradition=chinese', null, alice);
+    ok('列表对本人返回 favorited:true', fv3.data.entries.some(e => e.slug === 'yijing' && e.favorited === true));
+    const fv4 = await req('GET', '/api/wisdom/favorites', null, alice);
+    ok('我的收藏 1 条(含完整词条)', fv4.status === 200 && fv4.data.total === 1 && fv4.data.entries[0].slug === 'yijing', fv4.data.total);
+    const fv5 = await req('GET', '/api/wisdom/favorites', null, bob);
+    ok('他人收藏互不可见(bob=0)', fv5.data.total === 0);
+    const fv6 = await req('DELETE', '/api/wisdom/entries/yijing/favorite', null, alice);
+    ok('取消收藏 → 200 false', fv6.status === 200 && fv6.data.favorited === false);
+    ok('取消后收藏清空', (await req('GET', '/api/wisdom/favorites', null, alice)).data.total === 0);
+    const fv7 = await req('POST', '/api/wisdom/entries/no-such-entry/favorite', {}, alice);
+    ok('收藏不存在的词条 → 404', fv7.status === 404);
+
+    /* ---- [9] 智慧实验室(2.1 第二阶段) ---- */
+    console.log('\n[9] AI Research Lab 项目/主题/结果');
+    const le = await req('GET', '/api/lab/engine');
+    ok('引擎状态诚实:ai_configured=false', le.status === 200 && le.data.ai_configured === false && le.data.model === null, le.data);
+    const l0 = await req('POST', '/api/lab/projects', { title: 'x' });
+    ok('匿名建项目 → 401', l0.status === 401);
+    const l1 = await req('POST', '/api/lab/projects', { title: '六壬课式研究', tradition: 'chinese', description: '整理六壬起课要素。' }, alice);
+    ok('建项目 → 201(runs 0/0)', l1.status === 201 && l1.data.project.runs.total === 0, l1.data);
+    ok('项目名过短 → 400', (await req('POST', '/api/lab/projects', { title: 'x' }, alice)).status === 400);
+    ok('非法传统 → 404', (await req('POST', '/api/lab/projects', { title: '正常标题', tradition: 'nope' }, alice)).status === 404);
+    const pid = l1.data.project.id;
+    ok('列表含项目与统计', (await req('GET', '/api/lab/projects', null, alice)).data.projects.some(p => p.id === pid));
+    ok('他人看项目 → 403', (await req('GET', '/api/lab/projects/' + pid, null, bob)).status === 403);
+    const r_1 = await req('POST', '/api/lab/projects/' + pid + '/runs', { topic: '大六壬起课的基本要素' }, alice);
+    ok('加研究主题 → 201 pending', r_1.status === 201 && r_1.data.run.status === 'pending', r_1.data);
+    ok('主题过短 → 400', (await req('POST', '/api/lab/projects/' + pid + '/runs', { topic: 'ab' }, alice)).status === 400);
+    const rid = r_1.data.run.id;
+    const x1 = await req('POST', '/api/lab/runs/' + rid + '/execute', {}, alice);
+    ok('AI 执行未配 key → 503 llm_not_configured', x1.status === 503 && x1.data.error === 'llm_not_configured', x1.data);
+    const pd1 = await req('GET', '/api/lab/projects/' + pid, null, alice);
+    ok('503 后 run 仍 pending(未落任何编造内容)', pd1.data.runs[0].status === 'pending' && !pd1.data.runs[0].result_text);
+    const m1r = await req('PUT', '/api/lab/runs/' + rid, { result_text: '人工整理:六壬以月将加占时起天地盘,共十二课。' }, alice);
+    ok('人工录入结果 → done/manual(无 ai 标记)', m1r.status === 200 && m1r.data.run.status === 'done' && m1r.data.run.result_source === 'manual' && m1r.data.run.ai_generated === undefined, m1r.data);
+    ok('done 后再执行 → 409 already_done', (await req('POST', '/api/lab/runs/' + rid + '/execute', {}, alice)).status === 409);
+    ok('他人改结果 → 403', (await req('PUT', '/api/lab/runs/' + rid, { result_text: '越权改写的结果文本。' }, bob)).status === 403);
+    ok('他人删主题 → 403', (await req('DELETE', '/api/lab/runs/' + rid, null, bob)).status === 403);
+    const r_2 = await req('POST', '/api/lab/projects/' + pid + '/runs', { topic: '课体与格局整理' }, alice);
+    ok('删主题 → 200', (await req('DELETE', '/api/lab/runs/' + r_2.data.run.id, null, alice)).status === 200);
+    const ar1 = await req('PUT', '/api/lab/projects/' + pid, { status: 'archived' }, alice);
+    ok('归档项目 → 200 archived', ar1.status === 200 && ar1.data.project.status === 'archived');
+    const dp1 = await req('DELETE', '/api/lab/projects/' + pid, null, alice);
+    ok('删项目 → 200(级联 runs)', dp1.status === 200 && (await req('GET', '/api/lab/projects/' + pid, null, alice)).status === 404);
+    { const db = pdb(); const n = db.prepare('SELECT COUNT(*) c FROM lab_runs WHERE project_id=?').get(pid).c; db.close(); ok('级联删除执行记录(runs=0)', n === 0, n); }
 
   } catch (e) {
     failed++;

@@ -171,9 +171,47 @@ function modal(html) {
 function closeModal() {
   document.querySelectorAll('.modal-mask').forEach(m => {
     if (m._prevFocus && typeof m._prevFocus.focus === 'function') { try { m._prevFocus.focus(); } catch { /* 已从 DOM 移除 */ } }
+    if (typeof m._onclose === 'function') { try { m._onclose(); } catch { /* 忽略回调错误 */ } }
     m.remove();
   });
   document.body.style.overflow = '';
+}
+/* 主题化确认/输入弹窗(替代原生 confirm/prompt:不阻塞线程、可自动化、可嵌入、可访问)
+   confirmBox(msg, {okText, danger}) → Promise<boolean>
+   promptBox(msg, {value, placeholder, okText, maxlength}) → Promise<string|null>(取消为 null) */
+function confirmBox(message, opts = {}) {
+  return new Promise(resolve => {
+    let settled = false;
+    const done = v => { if (!settled) { settled = true; resolve(v); } };
+    const mask = modal(`
+      <h2 style="text-align:center">${opts.danger ? '⚠️' : '❔'} ${esc(t('cf_title'))}</h2>
+      <p style="text-align:center;margin:12px 0 20px;white-space:pre-wrap">${esc(message)}</p>
+      <div class="flex" style="gap:10px;justify-content:center">
+        <button class="btn" data-close>${esc(t('cancel'))}</button>
+        <button class="btn ${opts.danger ? 'btn-danger' : 'btn-primary'}" id="cbx-ok">${esc(opts.okText || t('ok'))}</button>
+      </div>`);
+    mask._onclose = () => done(false);
+    mask.querySelector('#cbx-ok').onclick = () => { done(true); closeModal(); };
+  });
+}
+function promptBox(message, opts = {}) {
+  return new Promise(resolve => {
+    let settled = false;
+    const done = v => { if (!settled) { settled = true; resolve(v); } };
+    const mask = modal(`
+      <h2 style="text-align:center">✏️ ${esc(t('cf_title'))}</h2>
+      <label style="display:block;margin:12px 0 6px" for="cbx-in">${esc(message)}</label>
+      <input id="cbx-in" style="width:100%" maxlength="${opts.maxlength || 500}" value="${esc(opts.value || '')}" placeholder="${esc(opts.placeholder || '')}">
+      <div class="flex" style="gap:10px;justify-content:center;margin-top:16px">
+        <button class="btn" data-close>${esc(t('cancel'))}</button>
+        <button class="btn btn-primary" id="cbx-ok">${esc(opts.okText || t('ok'))}</button>
+      </div>`);
+    mask._onclose = () => done(null);
+    const input = mask.querySelector('#cbx-in');
+    const submit = () => { done(input.value); closeModal(); };
+    mask.querySelector('#cbx-ok').onclick = submit;
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); });
+  });
 }
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
 
@@ -185,10 +223,12 @@ function renderNav() {
   const links = [
     ['home', '/', 'nav_home'],
     ['agents', '/agents.html', 'nav_agents'],
+    ['market', '/market.html', 'nav_market'],
     ['tasks', '/tasks.html', 'nav_tasks'],
     ['services', '/services.html', 'nav_services'],
     ['community', '/community.html', 'nav_community'],
     ['wisdom', '/wisdom.html', 'nav_wisdom'],
+    ['lab', '/lab.html', 'nav_lab'],
     ['developers', '/developers.html', 'nav_developers'],
   ];
   // 跳转链接:键盘用户按 Tab 第一站,直接跳过导航到正文

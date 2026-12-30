@@ -41,6 +41,24 @@
       </div>
     </div>
 
+    <!-- 易经 · 真实起卦入口 -->
+    <div class="card mb" style="display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap">
+      <div>
+        <h2 style="margin:0;font-size:1.05rem">☯️ <span data-i18n="ic_home_t"></span></h2>
+        <p class="dim small" style="margin:6px 0 0" data-i18n="ic_home_d"></p>
+      </div>
+      <a class="btn btn-primary" href="/iching.html" data-i18n="ic_home_go"></a>
+    </div>
+
+    <!-- 全球智慧工具 · 8 大体系入口 -->
+    <div class="card mb" style="display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap">
+      <div>
+        <h2 style="margin:0;font-size:1.05rem">✶ <span data-i18n="my_home_t"></span></h2>
+        <p class="dim small" style="margin:6px 0 0" data-i18n="my_home_d"></p>
+      </div>
+      <a class="btn btn-primary" href="/mystic.html" data-i18n="my_home_go"></a>
+    </div>
+
     <!-- 8 大传统 -->
     <div class="flex-between mb">
       <h2 style="margin:0" data-i18n="wisdom_title"></h2>
@@ -50,12 +68,21 @@
     <!-- 词条检索 -->
     <div class="flex-between mb" style="margin-top:28px">
       <span class="dim small" id="count"></span>
-      <div class="searchbar" role="search" style="margin:0">
-        <input type="text" id="eq" placeholder="Search…" data-i18n-ph="wisdom_search_ph" data-i18n-aria="search">
-        <button class="btn" id="ego" data-i18n="search">搜索</button>
+      <div class="badge-row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button type="button" class="tag" id="fav-filter" hidden aria-pressed="false"></button>
+        <div class="searchbar" role="search" style="margin:0">
+          <input type="text" id="eq" placeholder="Search…" data-i18n-ph="wisdom_search_ph" data-i18n-aria="search">
+          <button class="btn" id="ego" data-i18n="search">搜索</button>
+        </div>
       </div>
     </div>
     <div class="grid g3" id="entries"><div class="loading" style="grid-column:1/-1"><div class="spinner"></div><span data-i18n="loading"></span></div></div>
+
+    <!-- 文献与来源 -->
+    <div class="flex-between mb" style="margin-top:28px">
+      <div><h2 style="margin:0" data-i18n="src_title"></h2><div class="dim small" data-i18n="src_sub"></div></div>
+    </div>
+    <div class="grid g3" id="sources"><div class="loading" style="grid-column:1/-1"><div class="spinner"></div><span data-i18n="loading"></span></div></div>
   </div>
 </main>
 
@@ -77,12 +104,34 @@ function tradCard(tr) {
 
 function typeTag(type) { return `<span class="tag">${esc(t('wisdom_type_' + type) || type)}</span>`; }
 
+function favBtn(e) {
+  if (!state.user) return '';
+  return `<button class="btn btn-sm" data-fav="${e.id}" data-on="${e.favorited ? 1 : 0}" aria-label="${esc(e.favorited ? t('fav_remove') : t('fav_add'))}" title="${esc(e.favorited ? t('fav_remove') : t('fav_add'))}">${e.favorited ? '♥' : '♡'}</button>`;
+}
+
 function entryCard(e) {
   return `<div class="card" id="${esc(e.slug)}">
-    <div class="flex-between"><h2 style="font-size:1rem;margin:0">${esc(LANG === 'zh' ? e.title_zh : (e.title_en || e.title_zh))}</h2>${typeTag(e.type)}</div>
+    <div class="flex-between"><h2 style="font-size:1rem;margin:0">${esc(LANG === 'zh' ? e.title_zh : (e.title_en || e.title_zh))}</h2>
+      <span class="flex-between" style="gap:6px">${typeTag(e.type)}${favBtn(e)}</span></div>
     <p class="small" style="margin-top:8px">${esc((LANG === 'zh' ? e.body_zh : (e.body_en || e.body_zh)).slice(0, 160))}${(e.body_zh || '').length > 160 ? '…' : ''}</p>
+    ${e.source ? `<p class="dim small" style="margin:0"><strong>${esc(t('wisdom_entry_source'))}:</strong> ${esc(e.source)}</p>` : ''}
     <a class="small" href="/tradition.html?entry=${esc(e.slug)}">${esc(t('wisdom_read_more'))} →</a>
   </div>`;
+}
+
+function wireFav() {
+  document.querySelectorAll('[data-fav]').forEach(b => b.onclick = async () => {
+    const id = Number(b.dataset.fav);
+    const on = b.dataset.on === '1';
+    try {
+      if (on) await DEL('/api/wisdom/entries/' + id + '/favorite');
+      else await POST('/api/wisdom/entries/' + id + '/favorite', {});
+      b.dataset.on = on ? '0' : '1';
+      b.textContent = on ? '♡' : '♥';
+      b.setAttribute('aria-label', t(on ? 'fav_add' : 'fav_remove'));
+      if (FAV_ONLY) loadEntries();   // 收藏视图里取消收藏 → 刷新列表
+    } catch (e) { toastErr(e); }
+  });
 }
 
 async function loadTraditions() {
@@ -93,19 +142,57 @@ async function loadTraditions() {
   } catch (e) { toastErr(e); }
 }
 
+async function loadSources() {
+  const el = document.getElementById('sources');
+  try {
+    const d = await GET('/api/wisdom/sources');
+    el.innerHTML = d.sources.length ? d.sources.map(s => `
+      <div class="card">
+        <div class="flex-between"><h2 style="font-size:0.95rem;margin:0">${esc(s.title)}</h2>
+          <span class="tag ${s.license === 'public-domain' ? 'tag-teal' : 'tag-amber'}">${esc(s.license)}</span></div>
+        ${s.title_orig ? `<p class="dim small" style="margin:6px 0 0">${esc(s.title_orig)}</p>` : ''}
+        <p class="dim small" style="margin:6px 0 0">${esc([s.author, s.era, s.tradition].filter(Boolean).join(' · '))}</p>
+        ${s.url ? `<a class="small" href="${esc(s.url)}" target="_blank" rel="noopener">${esc(t('src_open'))} →</a>`
+          : `<span class="dim small">${esc(t('src_no_url'))}</span>`}
+      </div>`).join('')
+      : `<div class="empty" style="grid-column:1/-1"><div class="big">📚</div><span data-i18n="empty"></span></div>`;
+  } catch (e) { el.innerHTML = ''; }
+}
+
+let FAV_ONLY = false;
+
 async function loadEntries() {
   const el = document.getElementById('entries');
   el.innerHTML = `<div class="loading" style="grid-column:1/-1"><div class="spinner"></div><span data-i18n="loading"></span></div>`;
-  const params = new URLSearchParams();
-  const q = document.getElementById('eq').value.trim();
-  if (q) params.set('q', q);
-  params.set('limit', LIMIT);
   try {
-    const d = await GET('/api/wisdom/entries?' + params);
+    let d;
+    if (FAV_ONLY) {
+      d = await GET('/api/wisdom/favorites');
+      const q = document.getElementById('eq').value.trim();
+      if (q) { const needle = q.toLowerCase();
+        d.entries = d.entries.filter(e => (e.title_zh + e.title_en + e.body_zh + (e.tags || []).join(',')).toLowerCase().includes(needle)); }
+      d.total = d.entries.length;
+    } else {
+      const params = new URLSearchParams();
+      const q = document.getElementById('eq').value.trim();
+      if (q) params.set('q', q);
+      params.set('limit', LIMIT);
+      d = await GET('/api/wisdom/entries?' + params);
+    }
     document.getElementById('count').textContent = t('wisdom_found', { n: d.total });
     el.innerHTML = d.entries.length ? d.entries.map(entryCard).join('')
-      : `<div class="empty" style="grid-column:1/-1"><div class="big">📜</div><span data-i18n="empty"></span></div>`;
+      : `<div class="empty" style="grid-column:1/-1"><div class="big">📜</div><span data-i18n="${FAV_ONLY ? 'fav_empty' : 'empty'}"></span></div>`;
+    wireFav();
   } catch (e) { toastErr(e); }
+}
+
+function renderFavFilter() {
+  const b = document.getElementById('fav-filter');
+  if (!state.user) { b.hidden = true; return; }
+  b.hidden = false;
+  b.textContent = (FAV_ONLY ? '♥ ' : '♡ ') + t('fav_mine');
+  b.className = 'tag' + (FAV_ONLY ? ' tag-teal' : '');
+  b.setAttribute('aria-pressed', FAV_ONLY ? 'true' : 'false');
 }
 
 async function ask() {
@@ -130,12 +217,15 @@ async function ask() {
 window.onPageLoad = () => {
   document.getElementById('ask').onclick = ask;
   document.getElementById('q').addEventListener('keydown', e => { if (e.key === 'Enter') ask(); });
-  document.getElementById('ego').onclick = () => loadEntries();
-  document.getElementById('eq').addEventListener('keydown', e => { if (e.key === 'Enter') loadEntries(); });
+  document.getElementById('ego').onclick = () => { FAV_ONLY = false; renderFavFilter(); loadEntries(); };
+  document.getElementById('eq').addEventListener('keydown', e => { if (e.key === 'Enter') { FAV_ONLY = false; renderFavFilter(); loadEntries(); } });
+  document.getElementById('fav-filter').onclick = () => { FAV_ONLY = !FAV_ONLY; renderFavFilter(); loadEntries(); };
+  renderFavFilter();
   loadTraditions();
   loadEntries();
+  loadSources();
 };
-window.onLangChange = () => { loadTraditions(); loadEntries(); };
+window.onLangChange = () => { loadTraditions(); renderFavFilter(); loadEntries(); loadSources(); };
 </script>
 </body>
 </html>

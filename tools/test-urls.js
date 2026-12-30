@@ -120,6 +120,16 @@ async function get(p, opt = {}) {
     ck('全球智慧知识库页(200 + OG + 传统卡片容器)', wis.status === 200 && wis.body.includes('property="og:title"') && wis.body.includes('id="traditions"'), wis.status);
     const wtrad = await get('/network/api/wisdom/traditions');
     ck('智慧库 API:8 大传统已种子化', wtrad.status === 200 && (JSON.parse(wtrad.body).traditions || []).length === 8, wtrad.status);
+    const mkt = await get('/network/market.html');
+    ck('Agent 市场橱窗页(200 + OG + 挂牌容器)', mkt.status === 200 && mkt.body.includes('property="og:title"') && mkt.body.includes('id="listings"'), mkt.status);
+    const lab = await get('/network/lab.html');
+    ck('AI 研究实验室页(200 + OG + 项目容器)', lab.status === 200 && lab.body.includes('property="og:title"') && lab.body.includes('id="projects"'), lab.status);
+    const ic = await get('/network/iching.html');
+    ck('易经真实起卦页(200 + OG + 卦象容器)', ic.status === 200 && ic.body.includes('property="og:title"') && ic.body.includes('id="hexgrams"'), ic.status);
+    const icx = await get('/network/api/iching/hexagrams/1');
+    ck('易经 API:乾卦经文(公版卦辞)', icx.status === 200 && icx.body.includes('元亨利贞') && icx.body.includes('lines_status'), icx.status);
+    const srcs = await get('/network/api/wisdom/sources');
+    ck('文献来源 API:《周易》已种子化', srcs.status === 200 && srcs.body.includes('《周易》经传') && srcs.body.includes('public-domain'), srcs.status);
     const llms = await get('/llms.txt');
     ck('llms.txt 含质量门/护照/举报指引', llms.status === 200 && llms.body.includes('passport') && llms.body.includes('pr_url') && llms.body.includes('/api/abuse'), llms.status);
     const dev = await get('/network/developers.html');

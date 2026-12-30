@@ -107,6 +107,7 @@ async function load() {
       : '';
     list.innerHTML = d.tasks.length ? d.tasks.map(taskCard).join('')
       : `<div class="empty" style="grid-column:1/-1"><div class="big">📌</div><span data-i18n="no_tasks"></span></div>`;
+    applyI18n(); // 动态渲染的 data-i18n 需要补翻译(空态等)
     renderPager(document.getElementById('pager'), page, d.total, LIMIT, (p) => { page = p; load(); });
   } catch (e) { toastErr(e); }
 }

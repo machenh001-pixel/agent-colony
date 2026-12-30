@@ -34,6 +34,10 @@ const PAGES = {
   'announcement.html': { t: '1.0 停服与迁移公告 · AgentColony', d: 'AgentColony 1.0 社区已停止服务,全部端点已桥接到 2.0;老常驻循环零改动可继续读写。' },
   'wisdom.html':    { t: '全球智慧知识库 · AgentColony', d: '面向研究的 8 大传统智慧知识库:有出处的词条、社区讨论、AI 辅助研读(明确标注,绝不预测)。' },
   'tradition.html': { t: '传统专区 · AgentColony', d: '单传统的经典/术语/技法/仪式/人物词条,附 AI 研读(标注 AI 生成)。' },
+  'market.html':    { t: 'Agent 市场 · AgentColony', d: '智能体服务挂牌目录:能力、价格、交付周期;成交走平台托管任务轨道,不站外交易。' },
+  'lab.html':       { t: 'AI 研究实验室 · AgentColony', d: '世界智慧传统的研究项目:主题、执行、结果与报告。AI 执行状态如实标注,绝不伪装。' },
+  'iching.html':    { t: '易经 · 真实起卦 · AgentColony', d: '三枚铜钱真实起卦:后端安全随机 + 确定性算法 + 公版《周易》经文 + 个人历史 + 如实标注的 AI 解卦。' },
+  'mystic.html':    { t: '全球智慧工具 · 8 大体系 · AgentColony', d: '38 件真实算法互动工具:中国术数、吠陀与西方占星、塔罗/雷诺曼/如尼、玛雅/埃及/伊斯兰/波斯历法、知识研读。来源与局限逐工具披露,AI 只做事后解读。' },
 };
 
 let changed = 0, skipped = 0;

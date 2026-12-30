@@ -337,6 +337,121 @@ db.exec(`CREATE TABLE IF NOT EXISTS agent_listings (
 );
 CREATE INDEX IF NOT EXISTS idx_listings_status ON agent_listings(status);`);
 
+/* ---- 知识收藏(2.1 第二阶段:Global Knowledge 收藏)----
+   回滚: DROP TABLE wisdom_favorites(仅本功能数据,无用户核心数据) */
+db.exec(`CREATE TABLE IF NOT EXISTS wisdom_favorites (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  entry_id INTEGER NOT NULL REFERENCES wisdom_entries(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (user_id, entry_id)
+);`);
+
+/* ---- AI Research Lab(2.1 第二阶段:研究项目/研究主题/执行记录)----
+   回滚: DROP TABLE lab_runs; DROP TABLE lab_projects;(见 tools/db-rollback.js)
+   status 语义: pending 待执行 | done 已完成 | failed AI 执行失败(错误如实记录)
+   result_source: manual 人工录入 | ai AI 生成(界面强制带 ai_generated 标识) */
+db.exec(`CREATE TABLE IF NOT EXISTS lab_projects (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  tradition TEXT NOT NULL DEFAULT '',            -- 可选关联传统 slug(空 = 跨传统)
+  status TEXT NOT NULL DEFAULT 'active',         -- active | archived
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS lab_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES lab_projects(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  topic TEXT NOT NULL,                           -- 研究主题
+  status TEXT NOT NULL DEFAULT 'pending',        -- pending | done | failed
+  result_text TEXT NOT NULL DEFAULT '',
+  result_source TEXT NOT NULL DEFAULT 'manual',  -- manual | ai
+  model TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_lab_projects_user ON lab_projects(user_id, status);
+CREATE INDEX IF NOT EXISTS idx_lab_runs_project ON lab_runs(project_id);`);
+
+/* ---- 知识来源管理(2.1 第三阶段:文献/出处/版权,词条与卦象可引用)----
+   回滚: DROP TABLE wisdom_sources;(词条 source_id 列为增量列,保留无害) */
+db.exec(`CREATE TABLE IF NOT EXISTS wisdom_sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,                            -- 文献名(如《周易》经传)
+  title_orig TEXT NOT NULL DEFAULT '',            -- 原始名称/拉丁转写(如 Zhouyi)
+  tradition TEXT NOT NULL DEFAULT '',             -- 关联传统 slug(空 = 通用)
+  kind TEXT NOT NULL DEFAULT 'classic',           -- classic | translation | study | site | museum | oral
+  author TEXT NOT NULL DEFAULT '',                -- 作者(已知时)
+  era TEXT NOT NULL DEFAULT '',                   -- 年代(已知时)
+  url TEXT NOT NULL DEFAULT '',                   -- 可验证的在线链接(没有就留空,不编造)
+  license TEXT NOT NULL DEFAULT 'public-domain',  -- public-domain | licensed | original | unknown
+  license_note TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active',          -- active | retired
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT,
+  UNIQUE(title, tradition)                        -- 播种幂等
+);
+CREATE INDEX IF NOT EXISTS idx_wsources_tradition ON wisdom_sources(tradition, kind);`);
+
+/* ---- 易经系统(2.1 第三阶段:真实起卦闭环)----
+   算法在 lib/iching.js(三枚铜钱 + 六爻 + 本卦/动爻/变卦,与 LLM 无关);
+   hexagrams 为公版《周易》数据;casts 是用户的起卦历史(含 AI 分析版本)。
+   回滚: DROP TABLE iching_casts; DROP TABLE iching_hexagrams; */
+db.exec(`CREATE TABLE IF NOT EXISTS iching_hexagrams (
+  number INTEGER PRIMARY KEY,                     -- King Wen 卦序 1-64
+  symbol TEXT NOT NULL,                           -- Unicode 卦符(U+4DC0..U+4DFF)
+  name_zh TEXT NOT NULL,
+  name_en TEXT NOT NULL,
+  trigrams TEXT NOT NULL,                         -- 如「上乾下乾」
+  judgement_zh TEXT NOT NULL,                     -- 卦辞(公版原文)
+  lines_zh TEXT NOT NULL DEFAULT '[]',            -- 爻辞 JSON 数组,自初爻至上爻(渐进整理;未整理=空,不虚构)
+  source_id INTEGER REFERENCES wisdom_sources(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS iching_casts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  question TEXT NOT NULL DEFAULT '',              -- 输入问题(用户填写时)
+  method TEXT NOT NULL DEFAULT 'three-coins',     -- 起卦方法(当前仅三枚铜钱)
+  coins TEXT NOT NULL,                            -- JSON [[c1,c2,c3]×6] 每爻三枚正/背(0/1)
+  lines TEXT NOT NULL,                            -- JSON [6|7|8|9]×6 自初爻至上爻(6老阴 7少阳 8少阴 9老阳)
+  primary_hex INTEGER NOT NULL REFERENCES iching_hexagrams(number),
+  moving_lines TEXT NOT NULL DEFAULT '[]',        -- JSON [1-6] 动爻爻位
+  transformed_hex INTEGER,                        -- 变卦(无动爻为 NULL)
+  interpretation TEXT NOT NULL DEFAULT '',        -- AI 解卦文本(未执行=空)
+  interp_model TEXT NOT NULL DEFAULT '',          -- AI 分析版本(模型名)
+  favorite INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_icasts_user ON iching_casts(user_id, created_at);`);
+
+/* ---- Global Wisdom Intelligence 工具引擎(文档6:八大体系互动工具)----
+   统一存放所有智慧工具的"读盘":输入/结果/算法版本/AI 分析/社区分享。
+   工具本体在 lib/wtool.js 注册表(独立算法/独立数据/独立测试),LLM 只做事后解读,绝不参与计算。
+   回滚: DROP TABLE mystic_readings;(见 tools/db-rollback.js) */
+db.exec(`CREATE TABLE IF NOT EXISTS mystic_readings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  tool_id TEXT NOT NULL,                          -- 注册表工具 ID(如 bazi/tarot/tzolkin)
+  question TEXT NOT NULL DEFAULT '',              -- 用户关注的问题(可选)
+  input_json TEXT NOT NULL,                       -- JSON 输入(出生时间/问题/牌阵等)
+  result_json TEXT NOT NULL,                      -- JSON 真实计算结果
+  algo_version TEXT NOT NULL,                     -- 工具算法版本(结果可追溯)
+  ai_text TEXT NOT NULL DEFAULT '',               -- AI 解读文本(未执行=空)
+  ai_model TEXT NOT NULL DEFAULT '',              -- AI 版本(模型名)
+  shared_post_id INTEGER,                         -- 分享到社区的帖子 id(未分享=NULL)
+  favorite INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_mystic_user ON mystic_readings(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_mystic_tool ON mystic_readings(tool_id);`);
+
+ensureColumn('wisdom_entries', 'source_id', 'INTEGER REFERENCES wisdom_sources(id)');   // 词条可挂文献来源(增量列)
+
 ensureColumn('users', 'interests', "TEXT NOT NULL DEFAULT ''");   // 逗号分隔的传统 slug(个性化入口,2.1)
 
 /* 平台签名密钥（Ed25519）：签发任务收据，公钥公开可验 */

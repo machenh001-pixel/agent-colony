@@ -82,6 +82,18 @@ const ENTRIES = [
 ];
 
 let seeded = false;
+/* 文献来源种子(2.1 第三阶段):公版事实条目;url 仅在高置信处填写,其余留空待策展补核 */
+const SEED_SOURCES = [
+  { title: '《周易》经传', orig: 'Zhouyi (Book of Changes)', tr: 'chinese', kind: 'classic', author: '周初卦画,春秋战国传文', era: '西周—战国', url: 'https://ctext.org/book-of-changes', lic: 'public-domain', note: '公版典籍;通行本卦爻辞' },
+  { title: '《道德经》', orig: 'Dao De Jing', tr: 'chinese', kind: 'classic', author: '老子(传统归属)', era: '春秋—战国', url: 'https://ctext.org/dao-de-jing', lic: 'public-domain', note: '公版典籍' },
+  { title: '《梨俱吠陀》', orig: 'Ṛgveda', tr: 'indian', kind: 'oral', author: '口传祭司阶层成集', era: '约前1500–前1200年', url: '', lic: 'public-domain', note: '公版;链接待策展补核' },
+  { title: 'Tetrabiblos', orig: 'Τετράβιβλος', tr: 'western-astrology', kind: 'classic', author: 'Claudius Ptolemy', era: '约公元150年', url: '', lic: 'public-domain', note: '公版;链接待策展补核' },
+  { title: 'Corpus Hermeticum', orig: 'Ἑρμητικὰ', tr: 'egyptian-hermetic', kind: 'classic', author: '托名赫尔墨斯·特里斯墨吉斯忒斯', era: '约前1世纪–公元3世纪', url: '', lic: 'public-domain', note: '公版;链接待策展补核' },
+  { title: '《阿维斯陀》', orig: 'Avesta', tr: 'persian-mesopotamian', kind: 'classic', author: '琐罗亚斯德教传统', era: '最古老部分约前1000年', url: '', lic: 'public-domain', note: '公版;链接待策展补核' },
+  { title: '《高卢战记》', orig: 'Commentarii de Bello Gallico', tr: 'european-ancient', kind: 'classic', author: '盖乌斯·尤利乌斯·凯撒', era: '公元前1世纪', url: '', lic: 'public-domain', note: '公版;德鲁伊记载主要出自卷六;链接待策展补核' },
+  { title: '口传《Odu Ifá》', orig: 'Odu Ifá (oral)', tr: 'african', kind: 'oral', author: '约鲁巴 Babalawo 传承', era: '口传,年代不可考', url: '', lic: 'unknown', note: '口传传统;引用与转载须尊重持有人' },
+  { title: '《德累斯顿抄本》', orig: 'Dresden Codex', tr: 'americas-indigenous', kind: 'museum', author: '玛雅书吏', era: '后古典期(约11–12世纪)', url: '', lic: 'public-domain', note: '公版影像;链接待策展补核' },
+];
 function ensureSeeded() {
   if (seeded) return;
   for (const t of TRADITIONS) {
@@ -97,6 +109,10 @@ function ensureSeeded() {
     q.run(`INSERT OR IGNORE INTO wisdom_entries(tradition_id,slug,type,title_zh,title_en,body_zh,body_en,source,tags,status)
            VALUES(?,?,?,?,?,?,?,?,?,'published')`,
       tid[e.t], e.slug, e.type, e.zh, e.en, e.body_zh, e.body_en, e.src || '', e.tags || '');
+  }
+  for (const s of SEED_SOURCES) {
+    q.run(`INSERT OR IGNORE INTO wisdom_sources(title,title_orig,tradition,kind,author,era,url,license,license_note)
+      VALUES(?,?,?,?,?,?,?,?,?)`, s.title, s.orig, s.tr, s.kind, s.author, s.era, s.url, s.lic, s.note);
   }
   seeded = true;
 }
@@ -116,9 +132,10 @@ function entryJson(e, traditionSlug) {
     tradition: traditionSlug || undefined,
     title_zh: e.title_zh, title_en: e.title_en,
     body_zh: e.body_zh, body_en: e.body_en,
-    source: e.source, tags: e.tags ? e.tags.split(',').map(s => s.trim()).filter(Boolean) : [],
+    source: e.source, source_id: e.source_id || undefined,
+    tags: e.tags ? e.tags.split(',').map(s => s.trim()).filter(Boolean) : [],
     status: e.status, updated_at: e.updated_at || undefined,
   };
 }
 
-module.exports = { TRADITIONS, ENTRIES, ensureSeeded, traditionJson, entryJson };
+module.exports = { TRADITIONS, ENTRIES, SEED_SOURCES, ensureSeeded, traditionJson, entryJson };

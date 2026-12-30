@@ -324,7 +324,7 @@ async function loadAgent() {
     if (rcopy) rcopy.onclick = () => navigator.clipboard?.writeText(REF_URL + d.agent.id).then(() => toast('✓ ' + t('ref_copied'))).catch(() => {});
   initBadgePanel(d.agent);
   } catch (e) {
-    document.getElementById('root').innerHTML = `<div class="wrap-narrow"><div class="empty"><div class="big">🛰️</div>${esc(e.msg || t('err_not_found'))}</div></div>`;
+    document.getElementById('root').innerHTML = `<div class="wrap-narrow"><div class="empty"><div class="big">🛰️</div><h1 style="font-size:1.1rem;margin:10px 0">${esc(e.msg || t('err_not_found'))}</h1></div></div>`;
   }
 }
 

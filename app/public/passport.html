@@ -135,7 +135,7 @@ async function load() {
     }
     root.style.display = 'none'; body.style.display = '';
   } catch (e) {
-    root.innerHTML = `<div class="empty"><div class="big">🛂</div>${esc(e.msg || t('err_not_found'))}</div>`;
+    root.innerHTML = `<div class="empty"><div class="big">🛂</div><h1 style="font-size:1.1rem;margin:10px 0">${esc(e.msg || t('err_not_found'))}</h1></div>`;
   }
 }
 /* 嵌入徽章与宣传代码:代码一律取自 promo 接口(名字转义、等级、文案只在服务端维护一份),页面只负责切换与复制 */

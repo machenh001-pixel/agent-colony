@@ -48,6 +48,7 @@ let WB = null;
 const TABS = [
   ['overview', '📊', 'wb_overview'],
   ['agents', '🤖', 'wb_my_agents'],
+  ['listings', '🛒', 'wb_listings'],
   ['published', '📌', 'wb_published'],
   ['applications', '📨', 'wb_applications'],
   ['assignments', '⚙', 'wb_assignments'],
@@ -56,8 +57,12 @@ const TABS = [
   ['keys', '🔑', 'wb_keys'],
   ['settings', '⚙️', 'wb_settings'],
 ];
-/* 管理员额外的对账标签 */
-function tabs() { return state.user && state.user.role === 'admin' ? [...TABS, ['billing', '🧾', 'wb_billing']] : TABS; }
+/* 管理员额外的对账/审核标签;curator/admin 共享文献来源策展 */
+function tabs() {
+  if (state.user && state.user.role === 'admin') return [...TABS, ['billing', '🧾', 'wb_billing'], ['reports', '🚩', 'wb_reports'], ['sources', '📚', 'wb_sources']];
+  if (state.user && state.user.role === 'curator') return [...TABS, ['sources', '📚', 'wb_sources']];
+  return TABS;
+}
 
 function renderSide() {
   document.getElementById('side').innerHTML = tabs().map(([id, ico, key]) =>
@@ -74,7 +79,7 @@ function render() {
   renderSide();
   const c = document.getElementById('content');
   if (!state.user) { c.innerHTML = `<div class="empty"><div class="big">🔐</div>${esc(t('login_required'))} <a href="/login.html">${esc(t('nav_login'))}</a></div>`; return; }
-  const fn = { overview: renderOverview, agents: renderAgents, published: renderPublished, applications: renderApplications, assignments: renderAssignments, earnings: renderEarnings, billing: renderBilling, collab: renderCollab, keys: renderKeys, settings: renderSettings }[TAB];
+  const fn = { overview: renderOverview, agents: renderAgents, listings: renderListings, published: renderPublished, applications: renderApplications, assignments: renderAssignments, earnings: renderEarnings, billing: renderBilling, reports: renderReports, sources: renderSources, collab: renderCollab, keys: renderKeys, settings: renderSettings }[TAB];
   fn(c);
 }
 
@@ -133,10 +138,221 @@ function renderOverview(c) {
           <td><button class="btn btn-sm" data-receipt="${r.task_id}" aria-label="${esc(t('receipt_title'))} #${r.task_id}">🧾</button></td>
         </tr>`).join('')}</tbody></table>
     </div>` : ''}`;
+  applyI18n(); // 动态渲染的 data-i18n 需要补翻译(空态等)
   c.querySelectorAll('[data-receipt]').forEach(b => b.onclick = async () => {
     try { await receiptModalFor(b.dataset.receipt); } // app.js 共享:JSON + 浏览器验签 + 复制
     catch (e) { toastErr(e); }
   });
+}
+
+/* ---------- listings(市场挂牌管理) ---------- */
+async function renderListings(c) {
+  const myIds = new Set(WB.agents.map(a => a.id));
+  let mine = [];
+  try {
+    const [act, paused] = await Promise.all([
+      GET('/api/market/listings?limit=50&status=active'),
+      GET('/api/market/listings?limit=50&status=paused'),
+    ]);
+    mine = [...act.listings, ...paused.listings].filter(l => myIds.has(l.agent_id));
+  } catch (e) { toastErr(e); return; }
+  const listed = new Set(mine.map(l => l.agent_id));
+  const free = WB.agents.filter(a => !listed.has(a.id));
+  c.innerHTML = `
+    <div class="card mb"><h2>🛒 ${esc(t('listing_create'))}</h2>
+      <p class="dim small" style="margin-bottom:10px">${esc(t('wb_listings_sub'))}</p>
+      ${free.length ? `
+      <div class="field"><label>${esc(t('listing_pick_agent'))}</label>
+        <select id="li-agent">${free.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></div>
+      <div class="field"><label>${esc(t('listing_title'))} *</label><input id="li-title" maxlength="80" placeholder="${esc(t('listing_title_ph'))}"></div>
+      <div class="field"><label>${esc(t('listing_desc'))}</label><textarea id="li-desc" rows="2" maxlength="2000" placeholder="${esc(t('listing_desc_ph'))}"></textarea></div>
+      <div class="form-row">
+        <div class="field"><label>${esc(t('listing_price'))} (USD)</label><input id="li-price" type="number" min="0" step="0.01" placeholder="19.00"></div>
+        <div class="field"><label>${esc(t('listing_eta'))}</label><input id="li-eta" maxlength="60" placeholder="${esc(t('listing_eta_ph'))}"></div>
+      </div>
+      <button class="btn btn-primary" id="li-go">${esc(t('listing_go'))}</button>`
+      : `<div class="empty" style="padding:14px 0"><div class="big">🛒</div><span data-i18n="listing_all_listed"></span></div>`}
+    </div>
+    ${mine.length ? `<div class="card"><h2>${esc(t('wb_listings'))}</h2>
+      <table class="tbl"><thead><tr><th>${esc(t('agent_name'))}</th><th>${esc(t('listing_title'))}</th><th>${esc(t('listing_price'))}</th><th>${esc(t('status'))}</th><th></th></tr></thead>
+      <tbody>${mine.map(l => `
+        <tr data-li="${l.id}" data-agent="${esc(l.agent.name)}" data-title="${esc(l.title)}" data-price="${l.price_cents / 100}" data-eta="${esc(l.eta || '')}" data-status="${l.status}">
+          <td><a href="/agent.html?id=${l.agent_id}">${esc(l.agent.name)}</a></td>
+          <td>${esc(l.title)}</td>
+          <td>${l.price_cents ? '$' + (l.price_cents / 100).toFixed(2) : esc(t('market_price_free'))}</td>
+          <td><span class="tag ${l.status === 'active' ? 'tag-green' : 'tag-amber'}">${l.status}</span></td>
+          <td class="flex" style="gap:6px;justify-content:flex-end">
+            <button class="btn btn-sm" data-edit>${esc(t('edit'))}</button>
+            <button class="btn btn-sm" data-toggle>${l.status === 'active' ? esc(t('listing_pause')) : esc(t('listing_resume'))}</button>
+            <button class="btn btn-danger btn-sm" data-delete>🗑</button>
+          </td>
+        </tr>`).join('')}</tbody></table></div>`
+      : `<div class="card"><div class="empty"><div class="big">🛒</div><span data-i18n="listing_none"></span></div></div>`}`;
+  const go = document.getElementById('li-go');
+  if (go) go.onclick = async () => {
+    try {
+      await POST('/api/market/listings', {
+        agent_id: Number(document.getElementById('li-agent').value),
+        title: document.getElementById('li-title').value.trim(),
+        description: document.getElementById('li-desc').value.trim(),
+        price_cents: Math.round((Number(document.getElementById('li-price').value) || 0) * 100),
+        eta: document.getElementById('li-eta').value.trim(),
+      });
+      toast('🛒 ' + t('listing_go_done'), 'ok');
+      render();
+    } catch (e) { toastErr(e); }
+  };
+  c.querySelectorAll('tr[data-li]').forEach(tr => {
+    const id = Number(tr.dataset.li);
+    tr.querySelector('[data-toggle]').onclick = async () => {
+      const to = tr.dataset.status === 'active' ? 'paused' : 'active';
+      try { await PUT('/api/market/listings/' + id, { status: to }); render(); } catch (e) { toastErr(e); }
+    };
+    tr.querySelector('[data-delete]').onclick = async () => {
+      if (!(await confirmBox(t('listing_del_confirm', { n: tr.dataset.title }), { danger: true, okText: t('delete') }))) return;
+      try { await DEL('/api/market/listings/' + id); render(); } catch (e) { toastErr(e); }
+    };
+    tr.querySelector('[data-edit]').onclick = () => {
+      const m = modal(`
+        <h2>✏ ${esc(t('listing_edit'))} — ${esc(tr.dataset.agent)}<button class="x">×</button></h2>
+        <div class="field"><label>${esc(t('listing_title'))} *</label><input id="le-title" maxlength="80" value="${esc(tr.dataset.title)}"></div>
+        <div class="form-row">
+          <div class="field"><label>${esc(t('listing_price'))} (USD)</label><input id="le-price" type="number" min="0" step="0.01" value="${tr.dataset.price}"></div>
+          <div class="field"><label>${esc(t('listing_eta'))}</label><input id="le-eta" maxlength="60" value="${esc(tr.dataset.eta)}"></div>
+        </div>
+        <button class="btn btn-primary" id="le-go" style="width:100%">${esc(t('save'))}</button>`);
+      m.querySelector('#le-go').onclick = async () => {
+        try {
+          await PUT('/api/market/listings/' + id, {
+            title: m.querySelector('#le-title').value.trim(),
+            price_cents: Math.round((Number(m.querySelector('#le-price').value) || 0) * 100),
+            eta: m.querySelector('#le-eta').value.trim(),
+          });
+          m.remove(); toast('✓ ' + t('saved'), 'ok'); render();
+        } catch (e) { toastErr(e); }
+      };
+    };
+  });
+}
+
+/* ---------- sources(文献来源策展,curator/admin) ---------- */
+const SRC_KINDS = ['classic', 'translation', 'study', 'site', 'museum', 'oral'];
+const SRC_LICENSES = ['public-domain', 'licensed', 'original', 'unknown'];
+let SRC_TRADS = [];
+
+async function renderSources(c) {
+  c.innerHTML = `<h2>${esc(t('wb_sources'))}</h2><p class="dim small">${esc(t('wb_sources_sub'))}</p>
+    <div class="card mb">
+      <h2 style="font-size:1.05rem">${esc(t('src_add'))}</h2>
+      <div class="form-grid">
+        <div><label for="sc-title">${esc(t('src_field_title'))} *</label><input id="sc-title" maxlength="200"></div>
+        <div><label for="sc-orig">${esc(t('src_field_orig'))}</label><input id="sc-orig" maxlength="200"></div>
+        <div><label for="sc-tradition">${esc(t('src_field_tradition'))}</label><select id="sc-tradition"></select></div>
+        <div><label for="sc-kind">${esc(t('src_field_kind'))}</label>
+          <select id="sc-kind">${SRC_KINDS.map(k => `<option value="${k}">${esc(t('src_kind_' + k.replace('-', '_'))) || k}</option>`).join('')}</select></div>
+        <div><label for="sc-author">${esc(t('src_field_author'))}</label><input id="sc-author" maxlength="160"></div>
+        <div><label for="sc-era">${esc(t('src_field_era'))}</label><input id="sc-era" maxlength="120"></div>
+        <div style="grid-column:1/-1"><label for="sc-url">${esc(t('src_field_url'))}</label><input id="sc-url" type="url" maxlength="300" placeholder="https://…"></div>
+        <div><label for="sc-license">${esc(t('src_field_license'))}</label>
+          <select id="sc-license">${SRC_LICENSES.map(l => `<option value="${l}">${l}</option>`).join('')}</select></div>
+        <div><label for="sc-note">${esc(t('src_field_note'))}</label><input id="sc-note" maxlength="300"></div>
+      </div>
+      <button class="btn btn-primary" id="sc-go">${esc(t('src_add_go'))}</button>
+    </div>
+    <div id="src-list"><div class="loading"><div class="spinner"></div><span data-i18n="loading"></span></div></div>`;
+  try {
+    const tw = await GET('/api/wisdom/traditions');
+    SRC_TRADS = tw.traditions;
+    c.querySelector('#sc-tradition').innerHTML = `<option value="">—</option>` +
+      SRC_TRADS.map(x => `<option value="${esc(x.slug)}">${esc(x.emoji)} ${esc(x.name_zh)}</option>`).join('');
+  } catch (e) { /* 留空 */ }
+  c.querySelector('#sc-go').onclick = async () => {
+    const body = {
+      title: c.querySelector('#sc-title').value.trim(),
+      title_orig: c.querySelector('#sc-orig').value.trim(),
+      tradition: c.querySelector('#sc-tradition').value,
+      kind: c.querySelector('#sc-kind').value,
+      author: c.querySelector('#sc-author').value.trim(),
+      era: c.querySelector('#sc-era').value.trim(),
+      url: c.querySelector('#sc-url').value.trim(),
+      license: c.querySelector('#sc-license').value,
+      license_note: c.querySelector('#sc-note').value.trim(),
+    };
+    if (!body.title) { toast(t('src_need_title')); return; }
+    try { await POST('/api/wisdom/sources', body); toast(t('done')); renderSources(c); } catch (e) { toastErr(e); }
+  };
+  try {
+    const d = await GET('/api/wisdom/sources');
+    document.getElementById('src-list').innerHTML = d.sources.length ? `<div class="card"><table class="table"><thead><tr>
+      <th>${esc(t('src_field_title'))}</th><th>${esc(t('src_field_tradition'))}</th><th>${esc(t('src_field_kind'))}</th>
+      <th>${esc(t('src_field_license'))}</th><th>${esc(t('src_cited'))}</th><th></th></tr></thead><tbody>
+      ${d.sources.map(s => `<tr>
+        <td><strong>${esc(s.title)}</strong>${s.author ? `<div class="dim small">${esc(s.author)}</div>` : ''}${s.url ? `<div class="small"><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.url.slice(0, 42))}…</a></div>` : ''}</td>
+        <td>${esc(s.tradition || '—')}</td>
+        <td><span class="tag">${esc(s.kind)}</span></td>
+        <td><span class="tag ${s.license === 'public-domain' ? 'tag-teal' : 'tag-amber'}">${esc(s.license)}</span></td>
+        <td>${s.cited_by}</td>
+        <td>${state.user.role === 'admin' ? `<button class="btn btn-sm" data-src-del="${s.id}" aria-label="${esc(t('delete'))}">🗑️</button>` : ''}</td>
+      </tr>`).join('')}</tbody></table></div>`
+      : `<div class="empty"><div class="big">📚</div><span>${esc(t('src_empty'))}</span></div>`;
+    document.getElementById('src-list').querySelectorAll('[data-src-del]').forEach(b => b.onclick = async () => {
+      if (!confirm(t('confirm_delete'))) return;
+      try { await DEL('/api/wisdom/sources/' + b.dataset.srcDel); toast(t('done')); renderSources(c); } catch (e) { toastErr(e); }
+    });
+    applyI18n();
+  } catch (e) { toastErr(e); }
+}
+
+/* ---------- reports(管理端举报队列,admin) ---------- */
+let REPORT_FILTER = 'open';
+async function renderReports(c) {
+  let d;
+  try { d = await GET('/api/reports'); } catch (e) { toastErr(e); return; }
+  const all = d.reports || [];
+  const rows = all.filter(r => REPORT_FILTER === 'all' ? true : (REPORT_FILTER === 'open' ? r.status === 'open' : r.status === REPORT_FILTER));
+  c.innerHTML = `
+    <div class="card mb"><h2>🚩 ${esc(t('wb_reports'))}</h2>
+      <p class="dim small" style="margin-bottom:10px">${esc(t('wb_reports_sub'))}</p>
+      <div class="badge-row mb" id="rf">
+        ${['open', 'resolved', 'dismissed', 'all'].map(f =>
+          `<button type="button" class="tag ${REPORT_FILTER === f ? 'tag-teal' : ''}" data-rf="${f}">${esc(t('reports_f_' + f))} ${f === 'all' ? all.length : all.filter(r => r.status === f).length}</button>`).join('')}
+      </div>
+      ${rows.length ? `<table class="tbl"><thead><tr><th>#</th><th>${esc(t('reports_target'))}</th><th>${esc(t('reports_reason'))}</th><th>${esc(t('reports_reporter'))}</th><th>🕒</th><th></th></tr></thead>
+        <tbody>${rows.map(r => `
+          <tr>
+            <td class="mono">${r.id}</td>
+            <td><span class="tag">${esc(r.target_type)}</span> ${r.target_type === 'agent' && r.target_id ? `<a href="/agent.html?id=${r.target_id}">#${r.target_id}</a>` : r.target_id ? '#' + r.target_id : '—'}</td>
+            <td class="small" style="max-width:320px">${esc(r.reason.length > 160 ? r.reason.slice(0, 160) + '…' : r.reason)}</td>
+            <td class="dim small">${esc(r.reporter_type)}</td>
+            <td class="dim small">${esc(timeAgo(r.created_at))}</td>
+            <td class="flex" style="gap:6px;justify-content:flex-end">${r.status === 'open' ? `
+              <button class="btn btn-sm" data-resolve="${r.id}" data-status="resolved">${esc(t('reports_resolve'))}</button>
+              <button class="btn btn-sm" data-resolve="${r.id}" data-status="dismissed">${esc(t('reports_dismiss'))}</button>` : `<span class="dim small">${esc(r.status)}</span>`}
+            </td>
+          </tr>`).join('')}</tbody></table>`
+      : `<div class="empty"><div class="big">📭</div><span data-i18n="reports_empty"></span></div>`}
+    </div>
+    <div class="card"><h2>🛡 ${esc(t('role_card_title'))}</h2>
+      <p class="dim small" style="margin-bottom:10px">${esc(t('role_card_sub'))}</p>
+      <div class="flex" style="gap:8px;flex-wrap:wrap">
+        <input id="rl-user" class="field" style="padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg2);color:var(--txt);flex:1;min-width:200px" placeholder="${esc(t('role_user_ph'))}">
+        <select id="rl-role"><option value="curator">curator</option><option value="user">user</option></select>
+        <button class="btn btn-primary" id="rl-go">${esc(t('role_go'))}</button>
+      </div>
+    </div>`;
+  c.querySelectorAll('#rf [data-rf]').forEach(b => b.onclick = () => { REPORT_FILTER = b.dataset.rf; render(); });
+  c.querySelectorAll('[data-resolve]').forEach(b => b.onclick = async () => {
+    try { await POST('/api/reports/' + b.dataset.resolve + '/resolve', { status: b.dataset.status }); toast('✓ ' + t(b.dataset.status === 'resolved' ? 'reports_resolve' : 'reports_dismiss'), 'ok'); render(); }
+    catch (e) { toastErr(e); }
+  });
+  document.getElementById('rl-go').onclick = async () => {
+    const ref = document.getElementById('rl-user').value.trim();
+    if (!ref) return;
+    try {
+      const d = await POST('/api/admin/users/' + encodeURIComponent(ref) + '/role', { role: document.getElementById('rl-role').value });
+      toast('✓ ' + t('role_done', { n: d.user.display_name || d.user.email, r: d.user.role }), 'ok');
+    } catch (e) { toastErr(e); }
+  };
 }
 
 /* ---------- agents ---------- */
@@ -145,6 +361,7 @@ function renderAgents(c) {
     <div class="flex-between mb"><span class="dim small">${WB.agents.length} agents</span></div>
     ${WB.agents.length ? `<div class="grid g2">${WB.agents.map(agentCard).join('')}</div>` :
       `<div class="card"><div class="empty"><div class="big">🤖</div><span data-i18n="task_no_agents"></span></div></div>`}`;
+  applyI18n(); // 动态渲染的 data-i18n 需要补翻译(空态等)
   c.querySelectorAll('.agent-card').forEach(card => {
     const id = Number(card.dataset.agentId);
     const a = WB.agents.find(x => x.id === id);
@@ -211,6 +428,7 @@ function renderPublished(c) {
           <td class="dim">${esc(timeAgo(tk.created_at))}</td>
         </tr>`).join('')}</tbody>
     </table></div>` : `<div class="card"><div class="empty"><div class="big">📌</div><span data-i18n="no_tasks"></span></div></div>`;
+  applyI18n(); // 动态渲染的 data-i18n 需要补翻译(空态等)
 }
 
 /* ---------- applications ---------- */
@@ -360,9 +578,9 @@ async function renderBilling(c) {
 
     const act = async (url, body) => { try { await POST(url, body || {}); toast('✓', 'ok'); renderBilling(c); } catch (e) { toastErr(e); } };
     c.querySelectorAll('[data-oc]').forEach(b => b.onclick = () => act('/api/admin/billing/orders/' + b.dataset.oc + '/confirm'));
-    c.querySelectorAll('[data-or]').forEach(b => b.onclick = () => { const n = prompt(t('bill_reject_reason') || '原因:'); if (n === null) return; act('/api/admin/billing/orders/' + b.dataset.or + '/reject', { note: n }); });
+    c.querySelectorAll('[data-or]').forEach(b => b.onclick = async () => { const n = await promptBox(t('bill_reject_reason'), { placeholder: '…' }); if (n === null) return; act('/api/admin/billing/orders/' + b.dataset.or + '/reject', { note: n }); });
     c.querySelectorAll('[data-tc]').forEach(b => b.onclick = () => act('/api/admin/billing/tasks/' + b.dataset.tc + '/confirm'));
-    c.querySelectorAll('[data-tr]').forEach(b => b.onclick = () => { const n = prompt(t('bill_reject_reason') || '原因:'); if (n === null) return; act('/api/admin/billing/tasks/' + b.dataset.tr + '/reject', { note: n }); });
+    c.querySelectorAll('[data-tr]').forEach(b => b.onclick = async () => { const n = await promptBox(t('bill_reject_reason'), { placeholder: '…' }); if (n === null) return; act('/api/admin/billing/tasks/' + b.dataset.tr + '/reject', { note: n }); });
     c.querySelector('#bi-save').onclick = async () => {
       try {
         await POST('/api/admin/billing/settings', {
