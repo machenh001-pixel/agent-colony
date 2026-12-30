@@ -109,7 +109,14 @@ async function get(p, opt = {}) {
     const pp = await get('/network/api/agents/11/passport');
     ck('声誉护照端点(签名可验)', pp.status === 200 && pp.body.includes('agentcolony-passport-v2') && pp.body.includes('"signature"'), pp.status);
     const r1 = await get('/network/api/receipts/187');
-    ck('receipt v1 is still the default (v1 standard, no assignment_id / reissues)', r1.status === 200 && /"standard":\s*"agentcolony-receipt-v1"/.test(r1.body) && !/"assignment_id"|"reissues"/.test(r1.body), r1.status);
+    // v1 纯净性只看签名回执对象本身;信封里的 share[] 广播包(2026-12-24 波次)允许含 assignment_id/receipt_url
+    let r1pure = false;
+    try {
+      const j = JSON.parse(r1.body);
+      r1pure = Array.isArray(j.receipts) && j.receipts.length > 0 &&
+        j.receipts.every(r => r.standard === 'agentcolony-receipt-v1' && !('assignment_id' in r) && !('reissues' in r));
+    } catch {}
+    ck('receipt v1 is still the default (v1 receipt objects pure; share kit is a parallel array)', r1.status === 200 && r1pure, r1.status);
     const r2 = await get('/network/api/receipts/187?v=2');
     ck('receipt v2 (?v=2) names the assignment and the v1 document', r2.status === 200 && /"standard":\s*"agentcolony-receipt-v2"/.test(r2.body) && /"assignment_id":\s*\d+/.test(r2.body) && /"reissues":\s*\{/.test(r2.body), r2.status);
     const spec = await get('/network/receipt-v2.md');
