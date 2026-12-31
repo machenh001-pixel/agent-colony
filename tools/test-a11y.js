@@ -84,6 +84,8 @@ async function get(p) {
     ck('about: .steps override scoped to .legal with display:block', /\.legal \.steps \{ display: block/.test(bodies.about));
     ck('abuse: <label for> on required textarea + live region result', /<label for="ab-reason"/.test(bodies.abuse) && /id="ab-out" role="status"/.test(bodies.abuse));
     ck('abuse: uses shared POST() not raw fetch', !/await fetch\('\/api\/abuse'/.test(bodies.abuse) && /POST\('\/api\/abuse'/.test(bodies.abuse));
+    ck('iching: coin-toss stage + reduced-motion guard (纯表现层,结果仍后端定)', bodies.iching.includes('coins-stage') && /coin-toss/.test(bodies.iching) && /prefers-reduced-motion/.test(bodies.iching));
+    ck('oracle: lot reveal flip + reduced-motion guard', /lot-flip/.test(bodies.oracle) && /prefers-reduced-motion/.test(bodies.oracle));
 
     console.log('\n[verify] browser-side Ed25519 (assets/verify.js)');
     const vjs = (await get('/assets/verify.js')).body;

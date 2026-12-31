@@ -17,6 +17,15 @@
 <meta name="description" content="Daily one-lot oracle (I Ching hexagram, tarot, rune — backend crypto randomness), three-mirror deterministic synastry (zodiac, elements, life-path numbers), collectible codex with badges, sourced daily quiz and wisdom-points leaderboard.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23a78bfa'/><text x='16' y='23' font-size='18' font-weight='800' text-anchor='middle' fill='%23072' font-family='sans-serif'>䷀</text></svg>">
 <link rel="stylesheet" href="/assets/styles.css">
+<style>
+/* 抽签揭晓动画(纯表现层:签由后端 crypto 随机决定,动画只揭晓已定结果) */
+.lot-in{animation:lot-flip .55s cubic-bezier(.2,.7,.3,1.1) both}
+.lot-in.d1{animation-delay:.05s}
+.lot-in.d2{animation-delay:.24s}
+.lot-in.d3{animation-delay:.44s}
+@keyframes lot-flip{from{opacity:0;transform:rotateY(88deg) translateY(12px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion: reduce){.lot-in{animation:none}}
+</style>
 </head>
 <body data-page="oracle">
 <header class="nav" id="nav"></header>
@@ -113,8 +122,8 @@ function switchTab(name) {
 }
 
 /* ---------- 每日一签 ---------- */
-function lotCard(kind, icon, title, sub, meaning) {
-  return `<div class="card" style="text-align:center;padding:18px 12px">
+function lotCard(kind, icon, title, sub, meaning, animCls) {
+  return `<div class="card ${animCls || ''}" style="text-align:center;padding:18px 12px">
     <p class="dim small" style="margin:0">${esc(kind)}</p>
     <div style="font-size:2.4rem;line-height:1.2;margin:6px 0" aria-hidden="true">${esc(icon)}</div>
     <h3 style="margin:0;font-size:1.02rem">${esc(title)}</h3>
@@ -122,7 +131,7 @@ function lotCard(kind, icon, title, sub, meaning) {
     <p class="small" style="margin:10px 0 0">${esc(meaning)}</p>
   </div>`;
 }
-function renderDaily() {
+function renderDaily(anim) {
   const box = document.getElementById('daily-box');
   if (!DAILY) {
     box.innerHTML = `<div class="card" style="text-align:center;padding:26px">
@@ -135,6 +144,7 @@ function renderDaily() {
   }
   const o = DAILY.oracle;
   const rev = b => b ? t('or_reversed') : t('or_upright');
+  const flip = anim ? ['lot-in d1', 'lot-in d2', 'lot-in d3'] : ['', '', ''];
   box.innerHTML = `
     <div class="flex" style="gap:10px;flex-wrap:wrap;margin:6px 0 14px">
       <span class="tag">${esc(o.day)}</span>
@@ -143,9 +153,9 @@ function renderDaily() {
       ${DAILY.community ? `<span class="tag">${esc(t('or_community'))}: ${DAILY.community.drawn_today} ${esc(t('or_community_drawn'))} · ${DAILY.community.same_hexagram} ${esc(t('or_community_same'))}</span>` : ''}
     </div>
     <div class="grid g3">
-      ${lotCard(t('or_lot_hex'), o.hexagram.symbol, `第${o.hexagram.number}卦 ${o.hexagram.name_zh}`, o.hexagram.trigrams, o.hexagram.judgement_zh)}
-      ${lotCard(t('or_lot_tarot') + ' · ' + rev(o.tarot.reversed), o.tarot.reversed ? '🃏' : '🎴', o.tarot.name_zh, o.tarot.suit_zh || o.tarot.arcana, o.tarot.meaning_zh)}
-      ${lotCard(t('or_lot_rune') + ' · ' + rev(o.rune.reversed), o.rune.reversed ? 'ᚱ' : 'ᚠ', o.rune.name_zh, o.rune.name_en, o.rune.meaning_zh)}
+      ${lotCard(t('or_lot_hex'), o.hexagram.symbol, `第${o.hexagram.number}卦 ${o.hexagram.name_zh}`, o.hexagram.trigrams, o.hexagram.judgement_zh, flip[0])}
+      ${lotCard(t('or_lot_tarot') + ' · ' + rev(o.tarot.reversed), o.tarot.reversed ? '🃏' : '🎴', o.tarot.name_zh, o.tarot.suit_zh || o.tarot.arcana, o.tarot.meaning_zh, flip[1])}
+      ${lotCard(t('or_lot_rune') + ' · ' + rev(o.rune.reversed), o.rune.reversed ? 'ᚱ' : 'ᚠ', o.rune.name_zh, o.rune.name_en, o.rune.meaning_zh, flip[2])}
     </div>
     <div style="margin-top:14px">
       ${o.shared_post_id
@@ -167,12 +177,13 @@ async function loadDaily() {
 }
 async function doDraw() {
   const btn = document.getElementById('draw-go');
-  if (btn) btn.disabled = true;
+  if (btn) { btn.disabled = true; btn.textContent = t('or_drawing'); }
   try {
     const d = await POST('/api/oracle/draw');
     DAILY = { oracle: d.oracle, streak: d.streak, points_total: d.points_total };
     if (d.points_awarded > 0) toast('+' + d.points_awarded + ' ' + t('or_pts'), 'ok');
-    renderDaily(); renderHist();
+    renderDaily(!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) && d.points_awarded > 0); // 新抽(points_awarded>0)才翻牌;同日重求不重复演出
+    renderHist();
   } catch (e) { toastErr(e); if (e.status === 401) needLogin(); if (btn) btn.disabled = false; }
 }
 async function shareDaily() {

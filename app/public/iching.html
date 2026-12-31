@@ -17,6 +17,32 @@
 <meta name="description" content="Real three-coin I Ching casting: secure backend randomness, documented algorithm, public-domain Zhouyi corpus, cast history, clearly-labelled AI reading.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%235eead4'/><text x='16' y='23' font-size='18' font-weight='800' text-anchor='middle' fill='%23072' font-family='sans-serif'>A</text></svg>">
 <link rel="stylesheet" href="/assets/styles.css">
+<style>
+/* 起卦动画(纯表现层:卦象由后端 crypto 随机决定,动画只揭晓已定结果) */
+#coins-stage{display:flex;gap:16px;justify-content:center;padding:20px 0 4px;perspective:420px}
+#coins-stage[hidden]{display:none}
+.coin{width:46px;height:46px;border-radius:50%;background:var(--panel2);border:2px solid var(--amber);
+  display:flex;align-items:center;justify-content:center;box-shadow:var(--shadow);
+  animation:coin-toss 1.15s cubic-bezier(.36,.07,.19,.97) both}
+.coin::before{content:'';width:13px;height:13px;background:var(--bg);border:2px solid var(--amber);border-radius:2px}
+.coin:nth-child(2){animation-delay:.08s}
+.coin:nth-child(3){animation-delay:.16s}
+@keyframes coin-toss{
+  0%{transform:translateY(0) rotateX(0) scale(1)}
+  30%{transform:translateY(-48px) rotateX(540deg) scale(1.1)}
+  55%{transform:translateY(0) rotateX(1080deg) scale(1)}
+  75%{transform:translateY(-14px) rotateX(1290deg)}
+  100%{transform:translateY(0) rotateX(1440deg) scale(1)}
+}
+.yao{animation:yao-in .38s ease-out both}
+@keyframes yao-in{from{opacity:0;transform:translateX(-16px)}to{opacity:1;transform:none}}
+.hexsym{animation:sym-in .55s cubic-bezier(.2,.8,.3,1.2) both}
+@keyframes sym-in{from{opacity:0;transform:scale(.4)}to{opacity:1;transform:scale(1)}}
+@media (prefers-reduced-motion: reduce){
+  .coin,.yao,.hexsym{animation:none}
+  .coin{transform:none}
+}
+</style>
 </head>
 <body data-page="iching">
 <header class="nav" id="nav"></header>
@@ -35,6 +61,7 @@
         <button class="btn btn-primary" id="cast-go" data-i18n="ic_cast_go"></button>
       </div>
       <p class="dim small" id="login-note" hidden style="margin-top:10px"><a href="/login.html" data-i18n="ic_need_login"></a></p>
+      <div id="coins-stage" hidden aria-hidden="true"><div class="coin"></div><div class="coin"></div><div class="coin"></div></div>
     </div>
 
     <!-- 起卦结果 -->
@@ -68,22 +95,25 @@ const YIN = 0, YANG = 1;
 let CUR = null;            // 当前展示的起卦结果(详情)
 let HIST = [];
 
-/* 爻的可视化:自初爻(下)至上爻(上)堆叠;动爻加 ● */
-function lineArt(v) {
+/* 爻的可视化:自初爻(下)至上爻(上)堆叠;动爻加 ●。anim=true 时自下而上渐现(delayMs 由调用方按爻位算) */
+function lineArt(v, anim, delayMs) {
   const yang = v === 7 || v === 9;
   const moving = v === 6 || v === 9;
   const bar = yang
     ? `<span style="display:inline-block;width:64px;height:10px;background:var(--teal);border-radius:2px"></span>`
     : `<span style="display:inline-block;width:26px;height:10px;background:var(--teal);border-radius:2px"></span>
        <span style="display:inline-block;width:26px;height:10px;background:var(--teal);border-radius:2px;margin-left:12px"></span>`;
-  return `<span style="display:flex;align-items:center;gap:10px">${bar}${moving ? '<span class="tag tag-amber" style="font-size:11px">●</span>' : ''}</span>`;
+  const attr = anim
+    ? `class="yao" style="animation-delay:${delayMs}ms;display:flex;align-items:center;gap:10px"`
+    : 'style="display:flex;align-items:center;gap:10px"';
+  return `<span ${attr}>${bar}${moving ? '<span class="tag tag-amber" style="font-size:11px">●</span>' : ''}</span>`;
 }
 
-function hexBlock(h, labelKey) {
+function hexBlock(h, labelKey, anim, delayMs) {
   const lines = h.lines_zh || [];
   return `<div class="card">
     <div class="dim small">${esc(t(labelKey))}</div>
-    <div style="font-size:2.2rem;line-height:1;margin:6px 0" aria-hidden="true">${esc(h.symbol)}</div>
+    <div class="${anim ? 'hexsym' : ''}" ${anim ? `style="font-size:2.2rem;line-height:1;margin:6px 0;animation-delay:${delayMs}ms"` : 'style="font-size:2.2rem;line-height:1;margin:6px 0"'} aria-hidden="true">${esc(h.symbol)}</div>
     <h2 style="font-size:1.1rem;margin:0 0 4px">${esc(LANG === 'zh' ? h.name_zh + ' · 第' + h.number + '卦' : h.name_en + ' · No.' + h.number)}</h2>
     <p class="dim small" style="margin:0 0 8px">${esc(h.trigrams)}</p>
     <p class="small" style="margin:0"><strong data-i18n="ic_judgement"></strong> ${esc(h.judgement_zh)}</p>
@@ -93,9 +123,9 @@ function hexBlock(h, labelKey) {
   </div>`;
 }
 
-function renderResult(c) {
+function renderResult(c, anim) {
   const el = document.getElementById('result');
-  const lines = c.lines.slice().reverse();   // 上爻先显示
+  const lines = c.lines.slice().reverse();   // 上爻先显示(DOM 序:0=上爻 … 5=初爻)
   const movingIdx = c.moving_lines;
   el.innerHTML = `
     <div class="card mb">
@@ -105,7 +135,7 @@ function renderResult(c) {
           <p class="dim small" style="margin:0">${esc(timeAgo(c.created_at))} · ${esc(t('ic_method_coins'))}</p>
         </div>
         <div style="display:flex;flex-direction:column-reverse;gap:5px;align-items:center" aria-hidden="true">
-          ${lines.map(v => lineArt(v)).join('')}
+          ${lines.map((v, i) => lineArt(v, anim, (lines.length - 1 - i) * 150)).join('')}
         </div>
       </div>
       ${movingIdx.length ? `<p class="small" style="margin:10px 0 0">${esc(t('ic_moving'))}: ${movingIdx.map(m => {
@@ -114,8 +144,8 @@ function renderResult(c) {
       }).join(' ')}</p>` : `<p class="small dim" style="margin:10px 0 0">${esc(t('ic_static_cast'))}</p>`}
     </div>
     <div class="grid g2 mb">
-      ${hexBlock(c.primary, 'ic_primary')}
-      ${c.transformed ? hexBlock(c.transformed, 'ic_transformed') : `<div class="card"><div class="dim small">${esc(t('ic_transformed'))}</div><p class="dim small" style="margin-top:10px" data-i18n="ic_no_transform"></p></div>`}
+      ${hexBlock(c.primary, 'ic_primary', anim, 1000)}
+      ${c.transformed ? hexBlock(c.transformed, 'ic_transformed', anim, 1150) : `<div class="card"><div class="dim small">${esc(t('ic_transformed'))}</div><p class="dim small" style="margin-top:10px" data-i18n="ic_no_transform"></p></div>`}
     </div>
     ${c.source ? `<p class="dim small mb">${esc(t('ic_source'))}: <a href="${esc(c.source.url || '/wisdom.html')}" ${c.source.url ? 'target="_blank" rel="noopener"' : ''}>${esc(c.source.title)}</a> · ${esc(c.source.license)}</p>` : ''}
     <div class="card mb" id="interp-card">
@@ -160,21 +190,35 @@ async function interpret(id) {
   } finally { btn.disabled = false; }
 }
 
+const RM = window.matchMedia ? matchMedia('(prefers-reduced-motion: reduce)') : { matches: true };
+
 async function doCast() {
   const btn = document.getElementById('cast-go');
   btn.disabled = true;
+  btn.textContent = t('ic_casting');
+  const stage = document.getElementById('coins-stage');
+  const anim = !RM.matches;                 // 减速动效偏好:跳过动画,直接出结果
+  const t0 = Date.now();
   try {
+    if (anim) {
+      stage.hidden = false;
+      stage.querySelectorAll('.coin').forEach(c => { c.style.animation = 'none'; void c.offsetWidth; c.style.animation = ''; }); // 重触发
+    }
     const payload = {};
     const q = document.getElementById('q').value.trim();
     if (q) payload.question = q;
     const d = await POST('/api/iching/cast', payload);
     CUR = d.cast;
-    renderResult(CUR);
-    loadHistory();
+    const show = () => { stage.hidden = true; renderResult(CUR, anim); loadHistory(); btn.disabled = false; btn.textContent = t('ic_cast_go'); };
+    if (anim) setTimeout(show, Math.max(0, 1250 - (Date.now() - t0)));   // 让铜钱抛完再揭晓
+    else show();
   } catch (e) {
+    stage.hidden = true;
     if (e && e.code === 'login_required') document.getElementById('login-note').hidden = false;
     toastErr(e);
-  } finally { btn.disabled = false; }
+    btn.disabled = false;
+    btn.textContent = t('ic_cast_go');
+  }
 }
 
 function renderHistory() {
