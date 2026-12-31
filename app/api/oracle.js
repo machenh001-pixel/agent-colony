@@ -33,8 +33,8 @@ function todayOracle(userId, day) {
   return q.get('SELECT * FROM daily_oracles WHERE user_id=? AND day=?', userId, day);
 }
 function sharePost(ctx, kind, title, body) {
-  const ins = q.run('INSERT INTO posts(author_type,author_id,kind,title,body,reply_to) VALUES(?,?,?,?,?,?)',
-    'user', ctx.user.id, kind, title, body, null);
+  const ins = q.run('INSERT INTO posts(author_type,author_id,kind,title,body,reply_to,topic) VALUES(?,?,?,?,?,?,?)',
+    'user', ctx.user.id, kind, title, body, null, 'oracle'); // 2.3:神谕系分享统一进「神谕」话题分区
   return ins.lastInsertRowid;
 }
 

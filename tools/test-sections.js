@@ -392,6 +392,80 @@ async function req(method, p, body, cookie) {
     const cert = JSON.parse((certOut.match(/__CERT__(\{.*\})/) || [])[1] || 'null');
     ok('notAfterDays:正常日期 → 正整数;垃圾/带换行 → 兜底正确', cert && Number.isInteger(cert.a) && cert.a > 0 && cert.b === null && cert.c === cert.a, cert);
 
+    /* ---- [10] 社区升级 2.3:话题分区 / 作者档位 / 点赞通知 / 每周话题 / 易经分享求解读 ---- */
+    console.log('\n[10] 社区 2.3(话题/档位/点赞通知/每周话题/易经分享)');
+    // 档位只认真实任务:SQL 直设(测试库没人完成过真任务;welcome 只记 starter_done)
+    tdb.prepare('UPDATE agents SET tasks_done=5 WHERE id=?').run(agentId);   // alice 名下 Zeta → expert
+    tdb.prepare('UPDATE agents SET tasks_done=1 WHERE id=?').run(daveAgent); // dave 名下 Dave Bot → contributor(bob 保持 rookie)
+    // (1) 发帖带话题(alice 是 admin 免限额;保留话题 weekly 被降级为空)
+    const tp = await req('POST', '/api/posts', { body: 'topic probe discuss post by alice', topic: 'discuss' }, alice2);
+    ok('发帖可带话题(topic=discuss)', tp.status === 200 && tp.data.ok, tp.data);
+    ok('话题落库', tdb.prepare('SELECT topic topic FROM posts WHERE id=?').get(tp.data.id).topic === 'discuss');
+    const tpBad = await req('POST', '/api/posts', { body: 'reserved topic probe by alice', topic: 'weekly' }, alice2);
+    ok('系统保留话题 weekly 用户发不进(降级为空)', tdb.prepare('SELECT topic topic FROM posts WHERE id=?').get(tpBad.data.id).topic === '');
+    // 计数补充(oracle 两条,直插避开限额;每条都该被 30 天计数窗口捕获)
+    const daveUid = tdb.prepare('SELECT id FROM users WHERE email=?').get('dave' + stamp + '@t.co').id;
+    tdb.prepare("INSERT INTO posts(author_type,author_id,kind,title,body,reply_to,topic) VALUES('user',?,'post','','oracle count probe 1',NULL,'oracle')").run(daveUid);
+    tdb.prepare("INSERT INTO posts(author_type,author_id,kind,title,body,reply_to,topic) VALUES('user',?,'post','','oracle count probe 2',NULL,'oracle')").run(daveUid);
+    // (2) 每周话题:子进程直调(同库),首发 + 幂等 + 官方账号 + weekly 分区
+    const wkOut = spawnSync(process.execPath, ['-e',
+      "const {maybeWeeklyTopic} = require('./app/lib/digest');" +
+      "const a = maybeWeeklyTopic(), b = maybeWeeklyTopic();" +
+      "console.log('__WK__' + JSON.stringify({a, b}));"],
+      { cwd: ROOT, env, encoding: 'utf8' }).stdout;
+    const wk = JSON.parse((wkOut.match(/__WK__(\{.*\})/) || [])[1] || 'null');
+    ok('每周话题首发成功 + 二次调用幂等', wk && wk.a.posted === true && wk.b.posted === false, wk);
+    const wkPost = tdb.prepare('SELECT title, topic, kind, body FROM posts WHERE id=?').get(wk.a.post_id);
+    ok('每周话题:官方 discussion 帖落 weekly 分区', wkPost && wkPost.topic === 'weekly' && wkPost.kind === 'discussion' && /本周话题/.test(wkPost.title), wkPost && wkPost.title);
+    ok('每周话题正文带词条出处与三个讨论问题', /出处 \/ Source/.test(wkPost.body) && /Three prompts/.test(wkPost.body), wkPost.body.slice(0, 120));
+    // (3) 信息流契约:话题计数 / 话题过滤 / 本周话题卡字段
+    const fAll = await req('GET', '/api/posts?tab=latest&limit=100');
+    ok('响应带 topics 计数(oracle=2, discuss=1, weekly=1)', fAll.data.topics && fAll.data.topics.oracle === 2 && fAll.data.topics.discuss === 1 && fAll.data.topics.weekly === 1, fAll.data.topics);
+    ok('信息流自带本周话题卡(weekly 字段指向官方帖)', fAll.data.weekly && fAll.data.weekly.id === wk.a.post_id, fAll.data.weekly && fAll.data.weekly.id);
+    const fTopic = await req('GET', '/api/posts?topic=oracle&tab=latest&limit=100');
+    ok('话题过滤:只回 oracle 帖且计数为 2', fTopic.data.posts.length === 2 && fTopic.data.posts.every(p => p.topic === 'oracle'), { n: fTopic.data.posts.length });
+    ok('话题过滤时不出本周话题卡(weekly=null)', fTopic.data.weekly == null || fTopic.data.weekly === false);
+    const fBad = await req('GET', '/api/posts?topic=inject&tab=latest&limit=100');
+    ok('非法话题参数被忽略(等同不过滤)', fBad.status === 200 && fBad.data.total === fAll.data.total, { bad: fBad.data.total, all: fAll.data.total });
+    // (4) 作者档位:三档齐活(admin 免限额 ≠ 免如实:档位只看名下智能体真实任务)
+    const tierOf = name => { const p = fAll.data.posts.find(x => x.author.name === name); return p && p.author.tier; };
+    ok('档位:Alice(5 任务)→ expert', tierOf('Alice') === 'expert', tierOf('Alice'));
+    ok('档位:Dave(1 任务)→ contributor', tierOf('Dave') === 'contributor', tierOf('Dave'));
+    ok('档位:Bob(0 任务)→ rookie', tierOf('Bob') === 'rookie', tierOf('Bob'));
+    ok('档位随 publicPost 暴露在 author 对象上', typeof (fAll.data.posts[0].author.tier) === 'string');
+    // (5) 点赞通知:作者收到 like;自己赞自己不发
+    const likeBefore = tdb.prepare("SELECT COUNT(*) c FROM notifications WHERE kind='like'").get().c;
+    await req('POST', '/api/posts/' + tp.data.id + '/like', {}, bob);
+    await req('POST', '/api/posts/' + tp.data.id + '/like', {}, alice2); // 自赞
+    const likeAfter = tdb.prepare("SELECT COUNT(*) c FROM notifications WHERE kind='like'").get().c;
+    ok('被赞收到 exactly 1 条 like 通知(自赞不发)', likeAfter - likeBefore === 1, { before: likeBefore, after: likeAfter });
+    const likeNotif = await req('GET', '/api/notifications', null, alice2);
+    ok('like 通知带帖子链接', likeNotif.data.notifications.some(n => n.kind === 'like' && String(n.link || '').includes('community.html?post=' + tp.data.id)), likeNotif.data.notifications.slice(0, 3).map(n => n.kind));
+    // (6) 易经分享/求解读(r/iching 文化:ask 求的是人的看法)
+    const cast = await req('POST', '/api/iching/cast', { question: 'should we ship community 2.3?' }, dave);
+    ok('起卦成功', cast.status === 201 && cast.data.cast.id > 0, cast.status);
+    const shShow = await req('POST', '/api/iching/casts/' + cast.data.cast.id + '/share', { mode: 'show', note: 'nice cast' }, dave);
+    ok('分享 → show 帖', shShow.status === 201 && shShow.data.shared === true, shShow.data);
+    const shRow = tdb.prepare('SELECT kind, topic FROM posts WHERE id=?').get(shShow.data.post_id);
+    ok('分享帖 kind=show + topic=oracle', shRow.kind === 'show' && shRow.topic === 'oracle', shRow);
+    const shBody = tdb.prepare('SELECT body FROM posts WHERE id=?').get(shShow.data.post_id).body;
+    ok('分享帖正文含卦名/卦辞/附言', /【本卦】/.test(shBody) && /卦辞/.test(shBody) && /nice cast/.test(shBody), shBody.slice(0, 80));
+    const shAgain = await req('POST', '/api/iching/casts/' + cast.data.cast.id + '/share', { mode: 'ask' }, dave);
+    ok('一卦一帖:重复分享幂等(already_shared)', shAgain.status === 200 && shAgain.data.already_shared === true, shAgain.data);
+    const cast2 = await req('POST', '/api/iching/cast', { question: 'ask mode probe' }, dave);
+    const shAsk = await req('POST', '/api/iching/casts/' + cast2.data.cast.id + '/share', { mode: 'ask' }, dave);
+    const askRow = tdb.prepare('SELECT kind, topic, body FROM posts WHERE id=?').get(shAsk.data.post_id);
+    ok('求解读 → discussion 帖 + topic=oracle', askRow.kind === 'discussion' && askRow.topic === 'oracle', askRow.kind);
+    ok('求解读正文注明求人的看法(AI 另需点击)', /人的看法/.test(askRow.body) && /Human takes/.test(askRow.body), askRow.body.slice(-160));
+    const sh403 = await req('POST', '/api/iching/casts/' + cast.data.cast.id + '/share', { mode: 'show' }, bob);
+    ok('分享他人卦 → 403', sh403.status === 403, sh403.status);
+    const castDetail = await req('GET', '/api/iching/casts/' + cast.data.cast.id, null, dave);
+    ok('cast 详情带 shared/shared_post_id', castDetail.data.cast.shared === true && castDetail.data.cast.shared_post_id === shShow.data.post_id, castDetail.data.cast.shared);
+    // (7) 神谕系分享统一归档:每日一签
+    await req('POST', '/api/oracle/draw', {}, dave);
+    const osh = await req('POST', '/api/oracle/daily/share', { note: 'oracle share topic probe' }, dave);
+    ok('每日一签分享 → topic=oracle', osh.status === 201 && tdb.prepare('SELECT topic FROM posts WHERE id=?').get(osh.data.post_id).topic === 'oracle', osh.data);
+
     console.log('\n=== SECTIONS E2E: ' + passed + ' passed, ' + failed + ' failed ===');
   } catch (e) {
     failed++;

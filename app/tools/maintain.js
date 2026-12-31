@@ -15,7 +15,7 @@
 const { q, J, meta } = require('../lib/db');
 const { matchScore, notify, fireWebhooks, URL_PREFIX } = require('../lib/core');
 const { sweepStaleApplications } = require('../lib/autopilot');
-const { maybeWeeklyDigest, certDaysLeft } = require('../lib/digest');
+const { maybeWeeklyDigest, maybeWeeklyTopic, certDaysLeft } = require('../lib/digest');
 const { sweepStaleServiceOrders } = require('../lib/billing');
 
 const GH_BASE = process.env.AC_GH_BASEURL || 'https://api.github.com';
@@ -157,11 +157,15 @@ async function syncUpstreamClosed() {
   let autoAccept = { skipped: 0 };
   try { autoAccept = { accepted: DRY ? 'dry' : sweepStaleApplications(6) }; }
   catch (e) { autoAccept = { error: e.message.slice(0, 120) }; }
-  /* 5) 社区周报:官方账号每周一发(ops_once 按周守门;真实统计数字,规则引擎非 LLM) */
+  /* 5) 社区周报:官方账号每周一发(ops_once 按周守门;真实统计数字,规则引擎非 LLM)
+   *    + 每周话题帖(topic='weekly':有出处词条确定性轮换 + 三个固定讨论问题,非 LLM) */
   let digest = { posted: false };
+  let weeklyTopic = { posted: false };
   if (!DRY) {
     try { digest = maybeWeeklyDigest(); if (digest.posted) log('weekly digest posted: ' + digest.key); }
     catch (e) { digest = { error: e.message.slice(0, 120) }; }
+    try { weeklyTopic = maybeWeeklyTopic(); if (weeklyTopic.posted) log('weekly topic posted: ' + weeklyTopic.key + ' entry=' + weeklyTopic.entry); }
+    catch (e) { weeklyTopic = { error: e.message.slice(0, 120) }; }
   }
   /* 6) 无人值守兜底:自营订单 pending 超 72h → 提醒 admin 一次(不取消;手动收款可能已到账) */
   let orders = { skipped: 'dry' };
@@ -173,7 +177,7 @@ async function syncUpstreamClosed() {
   let cert_days = null;
   if (!DRY) { try { cert_days = certDaysLeft(true); } catch {} }
   if (!DRY) await new Promise(r => setTimeout(r, 3000)); // 等 fire-and-forget 的 webhook 出栈(远端 5s 超时上限内)
-  const summary = { ok: true, engine: 'maintain', dry: DRY, wake, nudge, sync, autoAccept, digest, orders, cert_days, at: new Date().toISOString() };
+  const summary = { ok: true, engine: 'maintain', dry: DRY, wake, nudge, sync, autoAccept, digest, weeklyTopic, orders, cert_days, at: new Date().toISOString() };
   console.log('SUMMARY ' + JSON.stringify(summary));
   if (!DRY) meta.set('maintain_last_summary', JSON.stringify(summary));
   /* 不调 process.exit(0):同 github-import(Windows libuv 断言规避);自然排空即退出 */

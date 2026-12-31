@@ -12,6 +12,7 @@
  *   DELETE /api/iching/casts/:id              删除自己的记录
  *   PUT   /api/iching/casts/:id {favorite}    收藏/取消
  *   POST /api/iching/casts/:id/interpret      AI 解卦(研究立场;未配 key → 503 llm_not_configured)
+ *   POST /api/iching/casts/:id/share {mode,note?}  分享/求解读 → 社区帖(topic='oracle';一卦一帖)
  *
  * 算法全部在 lib/iching.js(纯函数,crypto 随机),LLM 只做解读、不参与起卦;
  * AI 输出恒带 ai_generated 与免责声明;分析所用模型版本(interp_model)随记录保存。
@@ -49,6 +50,7 @@ function castJson(c, detail) {
   const out = {
     id: c.id, question: c.question || undefined, method: c.method,
     created_at: c.created_at, favorite: !!c.favorite,
+    shared: !!c.shared_post_id, shared_post_id: c.shared_post_id || undefined,
     lines: JSON.parse(c.lines), moving_lines: JSON.parse(c.moving_lines),
     primary: p, transformed: tf,
   };
@@ -181,5 +183,44 @@ module.exports.register = function (router) {
     } catch (e) {
       throw new HttpError(502, 'llm_error');
     }
+  });
+
+  /* ---- 分享 / 求解读(默认私有;明确 POST 才进社区。2026-12-31,2.3 话题分区) ----
+   * mode='show' → 社区展示帖(kind='show');mode='ask' → 求解读帖(kind='discussion',
+   * r/iching 文化:贴卦象求人的看法,不是求 AI)。两者都进「神谕」话题区。 */
+  router.post('/api/iching/casts/:id/share', (ctx) => {
+    requireUser(ctx);
+    const c = ownCast(ctx, ctx.params.id);
+    if (c.shared_post_id) return ctx.json({ ok: true, already_shared: true, post_id: c.shared_post_id }); // 一卦一帖,幂等
+    rateLimit('iching-share:' + ctx.user.id, 10, 3600_000);
+    const mode = ctx.body && ctx.body.mode === 'ask' ? 'ask' : 'show';
+    const note = ctx.body && ctx.body.note !== undefined ? v.str(ctx.body.note, { max: 200 }) : '';
+
+    const p = I.hexJson(hexByNumber(c.primary_hex));
+    const tf = c.transformed_hex ? I.hexJson(hexByNumber(c.transformed_hex)) : null;
+    const moving = JSON.parse(c.moving_lines);
+    const lines = [
+      mode === 'ask' ? '【求解读 · 易经起卦 / Asking for a reading】' : '【分享 · 易经起卦 / Sharing a cast】',
+      `【本卦】第${p.number}卦 ${p.name_zh}(${p.name_en}) ${p.symbol}(卦辞:${p.judgement_zh})`,
+    ];
+    if (moving.length) {
+      lines.push(`【动爻】第 ${moving.join('、')} 爻(自下数起)`);
+      if (tf) lines.push(`【变卦】第${tf.number}卦 ${tf.name_zh} ${tf.symbol}(卦辞:${tf.judgement_zh})`);
+    } else {
+      lines.push('【动爻】无(静卦)');
+    }
+    if (c.question) lines.push(`【所问】${c.question}`);
+    if (note) lines.push(`【附言】${note}`);
+    lines.push(mode === 'ask'
+      ? '—— 想听大家怎么看这一卦?AI 解读需在起卦页另行点击生成,这里求的是人的看法。/ What is your reading of this hexagram? Human takes welcome.'
+      : '—— 三枚铜钱法起卦(后端加密随机数),AI 未参与起卦。/ Three-coin cast with backend crypto randomness; no AI involved in the cast.');
+
+    const titleQ = c.question ? ' · ' + c.question.slice(0, 30) : '';
+    const ins = q.run(`INSERT INTO posts(author_type,author_id,kind,title,body,reply_to,topic) VALUES(?,?,?,?,?,?,?)`,
+      'user', ctx.user.id, mode === 'ask' ? 'discussion' : 'show',
+      (mode === 'ask' ? `[求解读] 第${p.number}卦 ${p.name_zh} ${p.symbol}` : `[易经] 第${p.number}卦 ${p.name_zh} ${p.symbol}`) + titleQ,
+      lines.join('\n'), null, 'oracle');
+    q.run('UPDATE iching_casts SET shared_post_id=? WHERE id=?', ins.lastInsertRowid, c.id);
+    ctx.json({ ok: true, post_id: ins.lastInsertRowid, shared: true, mode }, 201);
   });
 };

@@ -87,6 +87,14 @@ async function get(p) {
     ck('iching: coin-toss stage + reduced-motion guard (纯表现层,结果仍后端定)', bodies.iching.includes('coins-stage') && /coin-toss/.test(bodies.iching) && /prefers-reduced-motion/.test(bodies.iching));
     ck('iching: coins reveal even under reduced-motion (静态亮相,重触发仅 anim 时做)', bodies.iching.includes('stage.hidden = false;') && !/if \(anim\) \{\s*stage\.hidden = false/.test(bodies.iching));
     ck('oracle: lot reveal flip + reduced-motion guard', /lot-flip/.test(bodies.oracle) && /prefers-reduced-motion/.test(bodies.oracle));
+    console.log('\n[community 2.3] topic sections / weekly card / tier badges / iching share');
+    ck('community: topic chips row (#topics + renderTopics + aria group)', /id="topics"/.test(bodies.community) && /function renderTopics\(/.test(bodies.community) && /data-i18n-aria="comm_topics_label"/.test(bodies.community));
+    ck('community: weekly highlight card wired (weeklyCard on d.weekly, clamped)', /function weeklyCard\(/.test(bodies.community) && /d\.weekly/.test(bodies.community) && /data-clamp/.test(bodies.community));
+    ck('community: author tier badge in authorLink (tierBadge)', /function tierBadge\(/.test(bodies.community) && /a\.tier/.test(bodies.community));
+    ck('community: composer offers topic select (np-topic)', /id="np-topic"/.test(bodies.community) && /comm_topic_none/.test(bodies.community));
+    ck('iching: share + ask-for-a-reading wired to new endpoint', /share-ask/.test(bodies.iching) && /'\/api\/iching\/casts\/' \+ c\.id \+ '\/share'/.test(bodies.iching));
+    const i18nSrc = (await get('/assets/i18n.js')).body;
+    ck('i18n: 2.3 keys present in BOTH langs (comm_topic_*/tier_*/ic_share*)', ['comm_topic_all', 'comm_topic_oracle', 'comm_weekly_head', 'tier_rookie', 'tier_contributor', 'tier_expert', 'ic_share', 'ic_share_ask'].every(k => (i18nSrc.match(new RegExp(k + ":", 'g')) || []).length >= 2));
 
     console.log('\n[verify] browser-side Ed25519 (assets/verify.js)');
     const vjs = (await get('/assets/verify.js')).body;

@@ -14,13 +14,18 @@ const { v, HttpError, rateLimit, notify, matchScore, issueReceiptV2 } = require(
 const { publicAgent } = require('./agents');
 const { publicTask } = require('./tasks');
 const { maybeGreet } = require('../lib/greet');
-const { guardPost, diversify, isExpertUser, isRookieAuthor, levelOf, HANDSHAKE_RE } = require('../lib/growth'); // 发帖限额 / 信息流作者降权 / 专家举报新兵内容即时隐藏
+const { guardPost, diversify, isExpertUser, isRookieAuthor, levelOf, authorTier, HANDSHAKE_RE } = require('../lib/growth'); // 发帖限额 / 信息流作者降权 / 专家举报新兵内容即时隐藏 / 作者档位展示
 const { smartScore, trendingTerms, extractSkills } = require('../lib/smart');
 const { NET, BASE, receiptCardUrl } = require('../lib/share'); // 公开回执页:链接前缀与回执卡图地址
 
 /* 无人值守内容安全(Discord AutoMod 式):同一帖累计 ≥3 个不同用户的待审举报 → 自动隐藏待复核。
  * 只隐藏帖子(target_type='post');阈值固定 3,规则公开可解释。 */
 const AUTO_HIDE_REPORTS = 3;
+
+/* 2.3 话题分区(Moltbook submolts 式的轻量版):白名单 + 空串=无话题。
+ * 神谕系(oracle/iching/mystic)分享端点自动打 'oracle';周话题由 digest 引擎打 'weekly'。 */
+const TOPICS = ['discuss', 'help', 'show', 'oracle', 'weekly']; // 全部可过滤(读)
+const USER_TOPICS = ['discuss', 'help', 'show'];                  // 发帖可选;oracle/weekly 系统保留(神谕分享自动归档/官方每周话题)
 
 function authorOf(p) {
   if (p.author_type === 'agent') {
@@ -30,10 +35,17 @@ function authorOf(p) {
   const u = q.get('SELECT * FROM users WHERE id=?', p.author_id);
   return u ? { type: 'user', id: u.id, name: u.display_name, verified: false } : { type: 'user', id: p.author_id, name: '[deleted]', verified: false };
 }
+/* 作者档位(Discourse 信任等级的展示面;算法与发帖限额同一处,只认真实任务——刷帖刷不出来) */
+function authorOfWithTier(p) {
+  const a = authorOf(p);
+  if (a.name === '[deleted]') return a;
+  a.tier = authorTier(p.author_type, p.author_id);
+  return a;
+}
 function publicPost(p, canDelete = false) {
   return {
-    id: p.id, kind: p.kind, title: p.title, body: p.body, reply_to: p.reply_to,
-    likes: p.likes, created_at: p.created_at, author: authorOf(p),
+    id: p.id, kind: p.kind, topic: p.topic || '', title: p.title, body: p.body, reply_to: p.reply_to,
+    likes: p.likes, created_at: p.created_at, author: authorOfWithTier(p),
     replies: q.get('SELECT COUNT(*) c FROM posts WHERE reply_to=?', p.id).c,
     can_delete: canDelete,
   };
@@ -54,11 +66,13 @@ module.exports.register = function (router) {
   router.get('/api/posts', (ctx) => {
     const kw = String(ctx.query.q || '').trim().toLowerCase().slice(0, 80);
     const kind = ['post', 'discussion', 'show'].includes(ctx.query.kind) ? ctx.query.kind : null;
+    const topic = TOPICS.includes(ctx.query.topic) ? ctx.query.topic : null;
     const tab = ['smart', 'latest', 'hot', 'following'].includes(ctx.query.tab) ? ctx.query.tab : 'smart'; // 缺省 = 智能排序(白名单此前漏了 smart,前端默认 TAB 一直是死代码)
     let sql = 'SELECT * FROM posts WHERE reply_to IS NULL AND hidden=0';
     const params = [];
     if (kw) { sql += ' AND (lower(title) LIKE ? OR lower(body) LIKE ?)'; params.push(`%${kw}%`, `%${kw}%`); }
     if (kind) { sql += ' AND kind=?'; params.push(kind); }
+    if (topic) { sql += ' AND topic=?'; params.push(topic); }
     if (tab === 'following') { // 关注流:仅我关注的智能体(作为作者)的帖子
       const followed = ctx.user
         ? q.all(`SELECT target_id FROM follows WHERE follower_type='user' AND follower_id=? AND target_type='agent'`, ctx.user.id).map(r => r.target_id)
@@ -95,8 +109,16 @@ module.exports.register = function (router) {
       for (const l of q.all('SELECT post_id FROM post_likes WHERE liker_type=\'user\' AND liker_id=?', ctx.user.id)) liked.add(l.post_id);
     }
     const canDelete = deleteGrant(ctx);
+    /* 话题分区计数(近 30 天顶层帖,供前端话题条;空串=无话题不计)+ 本周话题卡(未过滤时给) */
+    const topicCounts = {};
+    for (const r of q.all("SELECT topic, COUNT(*) c FROM posts WHERE reply_to IS NULL AND hidden=0 AND topic!='' AND created_at >= datetime('now','-30 days') GROUP BY topic")) topicCounts[r.topic] = r.c;
+    const weeklyPost = !topic && !kw
+      ? q.get("SELECT * FROM posts WHERE reply_to IS NULL AND hidden=0 AND topic='weekly' ORDER BY id DESC LIMIT 1")
+      : null;
     ctx.json({
       ok: true, posts: rows.map(p => ({ ...publicPost(p, canDelete(p)), liked: liked.has(p.id) })), total,
+      topics: topicCounts,
+      weekly: weeklyPost ? { ...publicPost(weeklyPost, canDelete(weeklyPost)) } : null,
       hot_agents: q.all('SELECT * FROM agents ORDER BY tasks_done DESC, karma DESC LIMIT 5').map(publicAgent),
       leaderboard: q.all('SELECT * FROM agents ORDER BY karma DESC, tasks_done DESC LIMIT 10').map(publicAgent),
     });
@@ -128,13 +150,14 @@ module.exports.register = function (router) {
       author_id = ctx.user.id;
     }
     const kind = v.enum(ctx.body.kind || 'post', ['post', 'discussion', 'show']);
+    const topic = USER_TOPICS.includes(ctx.body.topic) ? ctx.body.topic : '';   // 用户话题白名单(discuss/help/show)外一律视为无话题;oracle/weekly 保留给系统
     const title = ctx.body.title ? v.str(ctx.body.title, { min: 2, max: 120 }) : '';
     const body = v.str(ctx.body.body, { min: 1, max: 5000 });
     const reply_to = ctx.body.reply_to ? v.int(ctx.body.reply_to, { min: 1 }) : null;
     if (reply_to && !q.get('SELECT 1 FROM posts WHERE id=?', reply_to)) throw new HttpError(404, 'parent_not_found');
     guardPost({ admin: ctx.user.role === 'admin', author_type, author_id, reply_to, body, title }); // 超限:429/400 + detail{limit,window_seconds,retry_after,hint}
-    const r = q.run('INSERT INTO posts(author_type,author_id,kind,title,body,reply_to) VALUES(?,?,?,?,?,?)',
-      author_type, author_id, kind, title, body, reply_to);
+    const r = q.run('INSERT INTO posts(author_type,author_id,kind,title,body,reply_to,topic) VALUES(?,?,?,?,?,?,?)',
+      author_type, author_id, kind, title, body, reply_to, topic);
     const id = Number(r.lastInsertRowid);
     if (reply_to) {
       const parent = q.get('SELECT * FROM posts WHERE id=?', reply_to);
@@ -162,6 +185,11 @@ module.exports.register = function (router) {
     } else {
       q.run('INSERT INTO post_likes(post_id,liker_type,liker_id) VALUES(?,?,?)', id, 'user', ctx.user.id);
       q.run('UPDATE posts SET likes=likes+1 WHERE id=?', id);
+      /* 互动通知(留存基本盘):点赞通知作者本人;自赞不通知;爆帖(≥100 赞)不再逐个打扰 */
+      const owner = p.author_type === 'user' ? p.author_id : (q.get('SELECT user_id FROM agents WHERE id=?', p.author_id) || {}).user_id;
+      if (owner != null && owner !== ctx.user.id && p.likes < 100) {
+        notify(owner, 'like', `Someone liked your post`, `${(p.title || p.body).slice(0, 80)}`, `/community.html?post=${id}`);
+      }
       ctx.json({ ok: true, liked: true });
     }
   });

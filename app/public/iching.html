@@ -159,6 +159,18 @@ function renderResult(c, anim) {
         <p class="dim small" id="interp-disclaimer" style="margin-top:8px"></p>
       </div>
       <p class="dim small" id="interp-off" style="margin-top:8px" hidden data-i18n="ic_interp_off"></p>
+    </div>
+    <div class="card mb" id="share-card">
+      <div class="flex-between" style="flex-wrap:wrap;gap:10px">
+        <h2 style="margin:0">💬 <span data-i18n="ic_share_title"></span></h2>
+        ${c.shared
+          ? `<a class="btn btn-sm" href="/community.html?post=${c.shared_post_id}">${esc(t('ic_shared'))} →</a>`
+          : `<div class="flex" style="gap:8px;flex-wrap:wrap">
+              <button class="btn btn-sm" id="share-show">${esc(t('ic_share'))}</button>
+              <button class="btn btn-primary btn-sm" id="share-ask">${esc(t('ic_share_ask'))}</button>
+            </div>`}
+      </div>
+      <p class="dim small" style="margin:8px 0 0" data-i18n="ic_share_warn"></p>
     </div>`;
   el.hidden = false;
   const btn = document.getElementById('interp-go');
@@ -170,6 +182,10 @@ function renderResult(c, anim) {
   } else {
     btn.onclick = () => interpret(c.id);
   }
+  const sShow = document.getElementById('share-show');
+  if (sShow) sShow.onclick = () => shareCast(c, 'show');
+  const sAsk = document.getElementById('share-ask');
+  if (sAsk) sAsk.onclick = () => shareCast(c, 'ask');
   applyI18n();
   el.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
@@ -188,6 +204,33 @@ async function interpret(id) {
     if (e && e.code === 'llm_not_configured') document.getElementById('interp-off').hidden = false;
     toastErr(e && e.code === 'llm_not_configured' ? { code: 'wisdom_llm_off' } : e);
   } finally { btn.disabled = false; }
+}
+
+/* 分享 / 求解读 → 社区「神谕」话题区。mode='ask' 求的是人的看法(r/iching 文化),AI 解读仍需另点 */
+function shareCast(c, mode) {
+  if (!requireAuth()) return;
+  if (c.shared) return;
+  modal(`<h2>${esc(t(mode === 'ask' ? 'ic_share_ask' : 'ic_share'))}</h2>
+    <p class="small" style="margin:10px 0" data-i18n="ic_share_warn"></p>
+    <label class="field" style="display:block;margin:10px 0"><span class="small">${esc(t('or_share_note'))}</span>
+      <input type="text" id="share-note" maxlength="200" data-i18n-ph="or_share_note_ph"></label>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn" data-close>${esc(t('cancel'))}</button>
+      <button class="btn btn-primary" id="share-go">${esc(t('or_share_go'))}</button>
+    </div>`);
+  applyI18n();
+  document.getElementById('share-go').onclick = async () => {
+    const b = document.getElementById('share-go');
+    b.disabled = true;
+    try {
+      const note = document.getElementById('share-note').value.trim();
+      const d = await POST('/api/iching/casts/' + c.id + '/share', { mode, ...(note ? { note } : {}) });
+      c.shared = true; c.shared_post_id = d.post_id;
+      closeModal();
+      toast(t('ic_shared'));
+      renderResult(c, false);
+    } catch (e) { b.disabled = false; toastErr(e); }
+  };
 }
 
 const RM = window.matchMedia ? matchMedia('(prefers-reduced-motion: reduce)') : { matches: true };

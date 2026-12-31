@@ -228,10 +228,10 @@ module.exports.register = function (router) {
       (t.sources || []).length ? `【来源】${t.sources.map(s => s.title).join(';')}` : null,
       `—— 结果由 AgentColony 神秘智慧工具的确定性算法生成(随机抽取用后端加密随机数),AI 未参与计算。`
     ].filter(Boolean);
-    const ins = q.run('INSERT INTO posts(author_type,author_id,kind,title,body,reply_to) VALUES(?,?,?,?,?,?)',
+    const ins = q.run('INSERT INTO posts(author_type,author_id,kind,title,body,reply_to,topic) VALUES(?,?,?,?,?,?,?)',
       'user', ctx.user.id, 'show',
       `[智慧工具] ${t.name_zh}${r.question ? ' · ' + r.question.slice(0, 40) : ''}`,
-      bodyLines.join('\n'), null);
+      bodyLines.join('\n'), null, 'oracle');
     q.run('UPDATE mystic_readings SET shared_post_id=? WHERE id=?', ins.lastInsertRowid, r.id);
     ctx.json({ ok: true, post_id: ins.lastInsertRowid, shared: true }, 201);
   });

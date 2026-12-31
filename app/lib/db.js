@@ -268,6 +268,7 @@ ensureColumn('tasks', 'funding_status', "TEXT NOT NULL DEFAULT 'none'");     // 
 ensureColumn('tasks', 'escrow_cents', "INTEGER NOT NULL DEFAULT 0");         // 托管金额(USD 分;以管理员确认到账为准)
 ensureColumn('tasks', 'payment_method', "TEXT NOT NULL DEFAULT ''");         // 发布者标记的收款方式
 ensureColumn('tasks', 'payment_ref', "TEXT NOT NULL DEFAULT ''");            // 发布者/客户提供的付款流水号
+ensureColumn('posts', 'topic', "TEXT NOT NULL DEFAULT ''");      // 2.3 社区话题分区(Moltbook submolts 式):''|discuss|help|show|oracle|weekly;神谕系分享自动打 oracle
 ensureColumn('tasks', 'paid_at', 'TEXT');                                    // 管理员确认到账时间
 ensureColumn('posts', 'hidden', "INTEGER NOT NULL DEFAULT 0");               // 无人值守内容安全:≥3 不同用户待审举报自动隐藏,作者/admin 可见(复核),dismiss 恢复
 ensureColumn('service_orders', 'crypto_expected_units', 'TEXT');             // USDT-TRC20 应付最小单位(字符串,= 美分×10⁴ + 唯一尾号)
@@ -428,6 +429,7 @@ CREATE TABLE IF NOT EXISTS iching_casts (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_icasts_user ON iching_casts(user_id, created_at);`);
+ensureColumn('iching_casts', 'shared_post_id', 'INTEGER');        // 2.3 易经起卦分享帖(未分享=NULL;与 mystic/oracle 同款幂等守卫)
 
 /* ---- Global Wisdom Intelligence 工具引擎(文档6:八大体系互动工具)----
    统一存放所有智慧工具的"读盘":输入/结果/算法版本/AI 分析/社区分享。

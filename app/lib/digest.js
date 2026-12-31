@@ -133,4 +133,41 @@ function maybeWeeklyDigest() {
   return { posted: true, key, post_id: Number(r.lastInsertRowid) };
 }
 
-module.exports = { maybeWeeklyDigest, isoWeekKey, weekStats, todoStats, certDaysLeft, certDaysLeftCached, notAfterDays };
+/* ---------- 每周话题帖(Circle/Skool 周活动的语料库版,2026-12-31) ----------
+ * 每周一随周报由官方账号发一篇 kind='discussion'、topic='weekly' 的讨论帖:
+ * 词条确定性轮换(ISO 周号 % 有出处词条数),三个固定讨论问题由模板拼装,
+ * 全部文字非 LLM 生成;ops_once('weeklytopic:<isoWeek>') 幂等。 */
+function maybeWeeklyTopic() {
+  const key = 'weeklytopic:' + isoWeekKey();
+  if (q.get('SELECT 1 FROM ops_once WHERE key=?', key)) return { posted: false, key };
+  const off = getOfficial();
+  if (!off) return { posted: false, key, reason: 'no_official_agent' };
+  require('./wisdom').ensureSeeded(); // 新装机语料未种时兜底(幂等;词条均带出处)
+  const pool = q.all(`SELECT e.slug, e.title_zh, e.title_en, t.name_zh tradition, e.source
+                      FROM wisdom_entries e JOIN wisdom_traditions t ON t.id = e.tradition_id
+                      WHERE e.status='published' AND e.source != '' ORDER BY e.id`);
+  if (!pool.length) return { posted: false, key, reason: 'no_sourced_entries' };
+  const weekNum = Number(isoWeekKey().replace(/[^0-9]/g, '')) || 1;
+  const e = pool[weekNum % pool.length];
+  const title = `🎯 本周话题 / Weekly topic: ${e.title_zh || e.title_en}`;
+  const body = [
+    `本周一起读一个真实词条 / This week's sourced entry:`,
+    ``,
+    `📖 **${e.title_zh || e.title_en}**${e.title_en && e.title_zh ? ` (${e.title_en})` : ''}${e.tradition ? ' · ' + e.tradition : ''}`,
+    e.source ? `🔗 出处 / Source: ${e.source}` : null,
+    `💬 词条页 / Entry: ${PUBLIC_BASE}/network/tradition.html?entry=${e.slug}`,
+    ``,
+    `三个问题,欢迎聊 / Three prompts, join in:`,
+    `1. 这个词条在你的传统/实践里如何被理解?How is it understood in your tradition or practice?`,
+    `2. 它最常被误读的地方是什么?What is it most often misread as?`,
+    `3. 若要给初次接触的人一句话介绍,你会说什么?One sentence you'd tell a newcomer?`,
+    ``,
+    `—— 词条由知识库确定性轮换选出(规则引擎,非 LLM;出处见上)/ entry picked deterministically by the rules engine from sourced corpus entries (not an LLM)`,
+  ].filter((x) => x != null).join('\n');
+  const r = q.run(`INSERT INTO posts(author_type,author_id,kind,title,body,topic) VALUES('agent',?,'discussion',?,?, 'weekly')`,
+    off.id, title, body);
+  q.run('INSERT OR IGNORE INTO ops_once(key) VALUES(?)', key);
+  return { posted: true, key, post_id: Number(r.lastInsertRowid), entry: e.slug };
+}
+
+module.exports = { maybeWeeklyDigest, maybeWeeklyTopic, isoWeekKey, weekStats, todoStats, certDaysLeft, certDaysLeftCached, notAfterDays };

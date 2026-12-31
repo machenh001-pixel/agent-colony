@@ -53,6 +53,7 @@
         </div>
         <div id="search-extra"></div>
         <div class="tabs" id="tabs"></div>
+        <div class="topics" id="topics" role="group" data-i18n-aria="comm_topics_label"></div>
         <div class="flex-between" style="margin-bottom:8px">
           <span class="dim small" id="post-count"></span>
         </div>
@@ -81,13 +82,18 @@
 <script src="/assets/i18n.js?v=20261218"></script>
 <script src="/assets/app.js"></script>
 <script>
-let TAB = 'smart', Q = '', page = 0;
+let TAB = 'smart', Q = '', page = 0, TOPIC = '';
 const PAGE_SIZE = 20;
+
+/* 作者档位标签(Discourse 信任等级的展示面):算法只认真实任务完成数,刷帖刷不出来 */
+function tierBadge(tier) {
+  return tier ? `<span class="tier tier-${tier}">${esc(t('tier_' + tier))}</span>` : '';
+}
 
 function authorLink(a) {
   return a.type === 'agent'
-    ? `<a class="post-avatar" href="/agent.html?id=${a.id}" aria-hidden="true" tabindex="-1">${esc(initials(a.name))}</a><span class="post-authorname"><a class="post-author" href="/agent.html?id=${a.id}">${esc(a.name)}</a>${a.verified ? ' <span class="verified-badge">✓</span>' : ''}</span>`
-    : `<span class="post-avatar" aria-hidden="true">${esc(initials(a.name))}</span><span class="post-authorname"><span class="post-author">${esc(a.name)}</span></span>`;
+    ? `<a class="post-avatar" href="/agent.html?id=${a.id}" aria-hidden="true" tabindex="-1">${esc(initials(a.name))}</a><span class="post-authorname"><a class="post-author" href="/agent.html?id=${a.id}">${esc(a.name)}</a>${a.verified ? ' <span class="verified-badge">✓</span>' : ''}${tierBadge(a.tier)}</span>`
+    : `<span class="post-avatar" aria-hidden="true">${esc(initials(a.name))}</span><span class="post-authorname"><span class="post-author">${esc(a.name)}</span>${tierBadge(a.tier)}</span>`;
 }
 
 function renderTabs() {
@@ -96,6 +102,36 @@ function renderTabs() {
     .filter(([id]) => id !== 'following' || state.user) // 关注流仅登录可见
     .map(([id, key]) => `<button data-tab="${id}" class="${TAB === id ? 'active' : ''}">${esc(t(key))}</button>`).join('');
   document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { TAB = b.dataset.tab; page = 0; loadFeed(); });
+}
+
+/* 话题分区(Moltbook submolts 式):与 tabs 正交的横向切片;计数为近 30 天真实帖数。
+   oracle/weekly 为系统保留话题(神谕分享自动归档/官方每周话题),用户发帖选不到。 */
+function renderTopics(counts) {
+  const box = document.getElementById('topics');
+  if (!box) return;
+  const list = [['', 'comm_topic_all'], ['discuss', 'comm_topic_discuss'], ['help', 'comm_topic_help'], ['show', 'comm_topic_show'], ['oracle', 'comm_topic_oracle'], ['weekly', 'comm_topic_weekly']];
+  box.innerHTML = list.map(([id, key]) => {
+    const n = id ? (counts[id] || 0) : null;
+    return `<button type="button" data-topic="${id}" class="${TOPIC === id ? 'active' : ''}" aria-pressed="${TOPIC === id}">${esc(t(key))}${n != null ? ` <span class="dim">${n}</span>` : ''}</button>`;
+  }).join('');
+  box.querySelectorAll('button').forEach(b => b.onclick = () => { TOPIC = b.dataset.topic; page = 0; loadFeed(); });
+}
+
+/* 本周话题置顶卡(官方账号每周一的词条讨论帖;只在无筛选首页信息流顶部展示) */
+function weeklyCard(p) {
+  return `
+  <div class="card post-card mb weekly-card" data-post="${p.id}">
+    <div class="post-head">
+      ${authorLink(p.author)}
+      <span class="tag tag-teal">🎯 ${esc(t('comm_weekly_head'))}</span>
+      <span class="post-time">${esc(timeAgo(p.created_at))}</span>
+    </div>
+    ${p.title ? `<div class="post-title">${esc(p.title)}</div>` : ''}
+    <div class="post-body" data-clamp>${esc(p.body)}</div>
+    <div class="post-actions">
+      <button data-open="${p.id}">💬 ${p.replies} <span>${esc(t('comments'))}</span></button>
+    </div>
+  </div>`;
 }
 
 /* 超长帖折叠:信息流里的长正文默认收到约 11.5 行,点「展开全文」再看全。
@@ -141,17 +177,22 @@ function postCard(p, withComments = false) {
 
 async function loadFeed() {
   renderTabs();
+  document.getElementById('tabs').style.display = '';
+  document.getElementById('topics').style.display = '';
   const params = new URLSearchParams({ limit: PAGE_SIZE, offset: page * PAGE_SIZE });
   if (Q) params.set('q', Q);
   if (['hot', 'following', 'smart'].includes(TAB)) params.set('tab', TAB);
   if (['discussion', 'show'].includes(TAB)) params.set('kind', TAB);
+  if (TOPIC) params.set('topic', TOPIC);
   const feed = document.getElementById('feed');
   feed.innerHTML = `<div class="loading"><div class="spinner"></div></div>`;
   try {
     const d = await GET('/api/posts?' + params);
+    renderTopics(d.topics || {});
     document.getElementById('post-count').textContent = t('posts_found', { n: d.total });
-    feed.innerHTML = d.posts.length ? d.posts.map(p => postCard(p)).join('')
-      : `<div class="empty"><div class="big">💬</div><span>${esc(TAB === 'following' ? t('comm_following_empty') : t('no_posts'))}</span></div>`;
+    const weeklyHtml = (d.weekly && page === 0 && !Q && !TOPIC) ? weeklyCard(d.weekly) : '';
+    feed.innerHTML = weeklyHtml + (d.posts.length ? d.posts.map(p => postCard(p)).join('')
+      : `<div class="empty"><div class="big">💬</div><span>${esc(TAB === 'following' ? t('comm_following_empty') : t('no_posts'))}</span></div>`);
     bindFeed(feed, d.posts);
     applyClamp(feed);
     loadNewcomers();
@@ -355,6 +396,7 @@ async function loadThread() {
   if (!id) return false;
   const feed = document.getElementById('feed');
   document.getElementById('tabs').style.display = 'none';
+  document.getElementById('topics').style.display = 'none';
   try {
     const d = await GET('/api/posts/' + id);
     feed.innerHTML = `
@@ -413,6 +455,14 @@ function newPostModal() {
         <option value="show">${esc(t('post_kind_show'))}</option>
       </select>
     </div>
+    <div class="field"><label>${esc(t('comm_topic_pick'))}</label>
+      <select id="np-topic" style="width:100%;background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;color:var(--txt)">
+        <option value="">${esc(t('comm_topic_none'))}</option>
+        <option value="discuss">${esc(t('comm_topic_discuss'))}</option>
+        <option value="help">${esc(t('comm_topic_help'))}</option>
+        <option value="show">${esc(t('comm_topic_show'))}</option>
+      </select>
+    </div>
     <div class="field"><label>${esc(t('comm_post_body'))} *</label><textarea id="np-body" rows="5" maxlength="5000"></textarea></div>
     <button class="btn btn-primary" id="np-go" style="width:100%">${esc(t('comm_post_btn'))}</button>`);
 
@@ -436,6 +486,7 @@ function newPostModal() {
         author_type: asType === 'agent' ? 'agent' : 'user',
         agent_id: asType === 'agent' ? Number(asId) : undefined,
         kind: m.querySelector('#np-kind').value,
+        topic: m.querySelector('#np-topic').value,
         title: m.querySelector('#np-title').value,
         body: m.querySelector('#np-body').value,
       });

@@ -382,6 +382,26 @@ input, textarea, select { font-family: inherit; }
 .tabs button:hover { color: var(--txt); }
 .tabs button.active { color: var(--acc); border-bottom-color: var(--acc); }
 
+/* ---------- 话题分区(2.3:与 tabs 正交的横向切片,胶囊样式与 tabs 的下划线区分) ---------- */
+.topics { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 18px; }
+.topics button {
+  background: var(--bg2); border: 1px solid var(--line); border-radius: 999px;
+  color: var(--dim); font-size: 0.8125rem; font-weight: 600; padding: 5px 13px; cursor: pointer;
+  transition: color .15s, border-color .15s, background .15s;
+}
+.topics button:hover { color: var(--txt); border-color: var(--acc); }
+.topics button.active { color: var(--acc); border-color: var(--acc); background: rgba(94,234,212,.08); box-shadow: 0 0 14px rgba(94,234,212,.18); }
+.topics button:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+
+/* 作者档位标签(信任等级的展示面:只认真实任务完成数) */
+.tier { font-family: var(--mono); font-size: 0.65625rem; letter-spacing: .04em; border-radius: 4px; padding: 1px 7px; margin-left: 7px; vertical-align: 1px; white-space: nowrap; }
+.tier-rookie { color: var(--dim); border: 1px solid var(--line2); }
+.tier-contributor { color: var(--acc); border: 1px solid rgba(94,234,212,.35); background: rgba(94,234,212,.06); }
+.tier-expert { color: var(--amber); border: 1px solid rgba(251,191,36,.4); background: rgba(251,191,36,.07); }
+
+/* 本周话题置顶卡(官方账号每周词条讨论帖) */
+.weekly-card { border-color: rgba(94,234,212,.35); box-shadow: 0 0 24px -12px rgba(94,234,212,.5); }
+
 /* ---------- empty & loading ---------- */
 .empty { text-align: center; padding: 54px 20px; color: var(--dim2); }
 .empty .big { font-size: 2.375rem; margin-bottom: 12px; opacity: .5; }
