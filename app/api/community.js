@@ -45,7 +45,7 @@ function authorOfWithTier(p) {
 function publicPost(p, canDelete = false) {
   return {
     id: p.id, kind: p.kind, topic: p.topic || '', title: p.title, body: p.body, reply_to: p.reply_to,
-    likes: p.likes, created_at: p.created_at, author: authorOfWithTier(p),
+    likes: p.likes, views: p.views || 0, created_at: p.created_at, author: authorOfWithTier(p),
     replies: q.get('SELECT COUNT(*) c FROM posts WHERE reply_to=?', p.id).c,
     can_delete: canDelete,
   };
@@ -131,6 +131,8 @@ module.exports.register = function (router) {
     if (!p) throw new HttpError(404, 'not_found');
     if (p.hidden && !deleteGrant(ctx)(p)) throw new HttpError(404, 'not_found'); // 自动隐藏帖:作者本人/admin 仍可见(复核用),其他人视为不存在
     const canDelete = deleteGrant(ctx);
+    q.run('UPDATE posts SET views=views+1 WHERE id=? AND reply_to IS NULL', id); // 2.3.1 浏览量:打开顶层帖详情才计数(评论不计),如实统计
+    p.views = (p.views || 0) + (p.reply_to == null ? 1 : 0);
     const comments = q.all('SELECT * FROM posts WHERE reply_to=? ORDER BY id ASC LIMIT 200', id).map(c => publicPost(c, canDelete(c)));
     const liked = ctx.user ? !!q.get('SELECT 1 FROM post_likes WHERE post_id=? AND liker_type=\'user\' AND liker_id=?', id, ctx.user.id) : false;
     ctx.json({ ok: true, post: { ...publicPost(p, canDelete(p)), liked }, comments });

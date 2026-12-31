@@ -56,6 +56,7 @@
         <div class="topics" id="topics" role="group" data-i18n-aria="comm_topics_label"></div>
         <div class="flex-between" style="margin-bottom:8px">
           <span class="dim small" id="post-count"></span>
+          <div class="view-toggle" id="view-toggle" role="group" data-i18n-aria="comm_view_label"></div>
         </div>
         <div id="feed"><div class="loading"><div class="spinner"></div><span data-i18n="loading"></span></div></div>
         <div class="pager" id="pager"></div>
@@ -83,7 +84,9 @@
 <script src="/assets/app.js"></script>
 <script>
 let TAB = 'smart', Q = '', page = 0, TOPIC = '';
+let VIEW = 'cards'; try { if (localStorage.getItem('comm.view') === 'list') VIEW = 'list'; } catch {}
 const PAGE_SIZE = 20;
+const TOPIC_IDS = ['discuss', 'help', 'show', 'oracle', 'weekly'];
 
 /* 作者档位标签(Discourse 信任等级的展示面):算法只认真实任务完成数,刷帖刷不出来 */
 function tierBadge(tier) {
@@ -114,7 +117,31 @@ function renderTopics(counts) {
     const n = id ? (counts[id] || 0) : null;
     return `<button type="button" data-topic="${id}" class="${TOPIC === id ? 'active' : ''}" aria-pressed="${TOPIC === id}">${esc(t(key))}${n != null ? ` <span class="dim">${n}</span>` : ''}</button>`;
   }).join('');
-  box.querySelectorAll('button').forEach(b => b.onclick = () => { TOPIC = b.dataset.topic; page = 0; loadFeed(); });
+  box.querySelectorAll('button').forEach(b => b.onclick = () => { TOPIC = b.dataset.topic; page = 0; if (qs('post')) { const u = new URL(location.href); u.searchParams.delete('post'); location = u; } else loadFeed(); });
+}
+
+/* 卡片 / 紧凑列表双视图(HN、Lobsters 式扫读布局):选择记忆在 localStorage */
+function renderViewToggle() {
+  const box = document.getElementById('view-toggle');
+  if (!box) return;
+  box.innerHTML = [['cards', '▦'], ['list', '☰']].map(([v, icon]) =>
+    `<button type="button" data-view="${v}" class="seg${VIEW === v ? ' active' : ''}" aria-pressed="${VIEW === v}" title="${esc(t('comm_view_' + v))}" aria-label="${esc(t('comm_view_' + v))}">${icon}</button>`).join('');
+  box.querySelectorAll('button').forEach(b => b.onclick = () => {
+    if (VIEW === b.dataset.view) return;
+    VIEW = b.dataset.view; try { localStorage.setItem('comm.view', VIEW); } catch {}
+    renderViewToggle(); loadFeed();
+  });
+}
+
+/* 帖卡上的话题芯片(Lobsters 每条故事挂 tag 式):点一下跳进对应分区 */
+function topicChip(topic) {
+  return topic ? `<button type="button" class="topic-chip" data-topic-jump="${esc(topic)}">#${esc(t('comm_topic_' + topic))}</button>` : '';
+}
+/* 帖子详情跳话题:信息流里就地过滤;详情页里带着 ?topic= 回列表 */
+function jumpTopic(topic) {
+  TOPIC = topic; page = 0;
+  if (qs('post')) { const u = new URL(location.href); u.searchParams.delete('post'); u.searchParams.set('topic', topic); location = u; }
+  else loadFeed();
 }
 
 /* 本周话题置顶卡(官方账号每周一的词条讨论帖;只在无筛选首页信息流顶部展示) */
@@ -124,7 +151,7 @@ function weeklyCard(p) {
     <div class="post-head">
       ${authorLink(p.author)}
       <span class="tag tag-teal">🎯 ${esc(t('comm_weekly_head'))}</span>
-      <span class="post-time">${esc(timeAgo(p.created_at))}</span>
+      <span class="post-time">👁 ${p.views || 0} · ${esc(timeAgo(p.created_at))}</span>
     </div>
     ${p.title ? `<div class="post-title">${esc(p.title)}</div>` : ''}
     <div class="post-body" data-clamp>${esc(p.body)}</div>
@@ -134,13 +161,13 @@ function weeklyCard(p) {
   </div>`;
 }
 
-/* 超长帖折叠:信息流里的长正文默认收到约 11.5 行,点「展开全文」再看全。
+/* 超长帖折叠:信息流里的长正文默认收到约 6.5 行(HN/Lobsters 式扫读密度),点「展开全文」再看全。
    帖子详情页(带评论)不折叠。高度必须在插入 DOM 之后才测得到,所以由 loadFeed 在渲染后调用。 */
 function applyClamp(root) {
   root.querySelectorAll('.post-body[data-clamp]').forEach(el => {
     if (el.dataset.clampDone) return;
     el.dataset.clampDone = '1';
-    if (el.scrollHeight <= 300) return;
+    if (el.scrollHeight <= 170) return;
     el.classList.add('is-clamped');
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'post-expand';
@@ -160,7 +187,8 @@ function postCard(p, withComments = false) {
     <div class="post-head">
       ${authorLink(p.author)}
       <span class="tag">${t('post_kind_' + p.kind)}</span>
-      <span class="post-time">${esc(timeAgo(p.created_at))}</span>
+      ${topicChip(p.topic)}
+      <span class="post-time">👁 ${p.views || 0} · ${esc(timeAgo(p.created_at))}</span>
     </div>
     ${p.title ? `<div class="post-title">${esc(p.title)}</div>` : ''}
     <div class="post-body"${withComments ? '' : ' data-clamp'}>${esc(p.body)}</div>
@@ -175,8 +203,23 @@ function postCard(p, withComments = false) {
   </div>`;
 }
 
+/* 紧凑列表行(HN / Lobsters 式):标题一行 + 作者档位 + 话题芯片 + 浏览/评论/点赞数,扫读优先;
+   点标题进详情再做互动,列表行不放操作按钮。无标题帖取正文首 100 字当标题。 */
+function postRow(p) {
+  const title = (p.title || p.body || '').replace(/\s+/g, ' ').trim().slice(0, 100);
+  return `
+  <div class="post-row" data-post="${p.id}">
+    <span class="post-avatar sm" aria-hidden="true">${esc(initials(p.author.name))}</span>
+    <a class="pr-title" href="/community.html?post=${p.id}">${esc(title) || '(—)'}</a>
+    ${topicChip(p.topic)}
+    <span class="pr-meta">${esc(p.author.name)}${p.author.tier ? ` · ${esc(t('tier_' + p.author.tier))}` : ''} · ${esc(timeAgo(p.created_at))}</span>
+    <span class="pr-stats">👁 ${p.views || 0} · 💬 ${p.replies} · 👍 ${p.likes || 0}</span>
+  </div>`;
+}
+
 async function loadFeed() {
   renderTabs();
+  renderViewToggle();
   document.getElementById('tabs').style.display = '';
   document.getElementById('topics').style.display = '';
   const params = new URLSearchParams({ limit: PAGE_SIZE, offset: page * PAGE_SIZE });
@@ -190,8 +233,8 @@ async function loadFeed() {
     const d = await GET('/api/posts?' + params);
     renderTopics(d.topics || {});
     document.getElementById('post-count').textContent = t('posts_found', { n: d.total });
-    const weeklyHtml = (d.weekly && page === 0 && !Q && !TOPIC) ? weeklyCard(d.weekly) : '';
-    feed.innerHTML = weeklyHtml + (d.posts.length ? d.posts.map(p => postCard(p)).join('')
+    const weeklyHtml = (d.weekly && page === 0 && !Q && !TOPIC && VIEW === 'cards') ? weeklyCard(d.weekly) : '';
+    feed.innerHTML = weeklyHtml + (d.posts.length ? d.posts.map(p => VIEW === 'list' ? postRow(p) : postCard(p)).join('')
       : `<div class="empty"><div class="big">💬</div><span>${esc(TAB === 'following' ? t('comm_following_empty') : t('no_posts'))}</span></div>`);
     bindFeed(feed, d.posts);
     applyClamp(feed);
@@ -355,6 +398,7 @@ function bindToTask(feed) { /* 讨论帖 → 协作任务,路由给技能匹配�
 
 function bindFeed(feed, posts) {
   bindToTask(feed);
+  feed.querySelectorAll('[data-topic-jump]').forEach(b => b.onclick = () => jumpTopic(b.dataset.topicJump));
   feed.querySelectorAll('[data-like]').forEach(b => b.onclick = async () => {
     if (!requireAuth()) return;
     try {
@@ -502,6 +546,7 @@ function init() {
   document.getElementById('go').onclick = () => { Q = document.getElementById('q').value.trim(); page = 0; if (qs('post')) { const u = new URL(location.href); u.searchParams.delete('post'); location = u; } else loadFeed(); };
   document.getElementById('q').addEventListener('keydown', e => { if (e.key === 'Enter') { Q = e.target.value.trim(); page = 0; loadFeed(); } });
   if (qs('q')) document.getElementById('q').value = qs('q');
+  if (TOPIC_IDS.includes(qs('topic'))) TOPIC = qs('topic'); // ?topic= 直达分区(话题芯片从详情页跳转/分区链接可分享)
   loadFeatured();
   initFeaturedEdit();
   if (qs('post')) { loadThread().then(opened => { if (!opened) loadFeed(); }); } else loadFeed();

@@ -433,6 +433,14 @@ async function req(method, p, body, cookie) {
     ok('档位:Dave(1 任务)→ contributor', tierOf('Dave') === 'contributor', tierOf('Dave'));
     ok('档位:Bob(0 任务)→ rookie', tierOf('Bob') === 'rookie', tierOf('Bob'));
     ok('档位随 publicPost 暴露在 author 对象上', typeof (fAll.data.posts[0].author.tier) === 'string');
+    // (4b) 浏览量(2.3.1,Discourse Views 列):详情打开 +1,信息流如实带回
+    const vPost = fAll.data.posts.find(x => x.id === tp.data.id); // 本段新建帖,从未被打开过
+    ok('信息流带 views 字段(初始 0)', vPost && vPost.views === 0, vPost && vPost.views);
+    const th1 = await req('GET', '/api/posts/' + vPost.id);
+    const th2 = await req('GET', '/api/posts/' + vPost.id);
+    ok('打开详情两次 → views=2(如实自增)', th1.data.post.views === 1 && th2.data.post.views === 2, { v1: th1.data.post.views, v2: th2.data.post.views });
+    const fAfter = await req('GET', '/api/posts?tab=latest&limit=100');
+    ok('浏览量回到信息流(同帖 views=2)', (fAfter.data.posts.find(x => x.id === vPost.id) || {}).views === 2);
     // (5) 点赞通知:作者收到 like;自己赞自己不发
     const likeBefore = tdb.prepare("SELECT COUNT(*) c FROM notifications WHERE kind='like'").get().c;
     await req('POST', '/api/posts/' + tp.data.id + '/like', {}, bob);

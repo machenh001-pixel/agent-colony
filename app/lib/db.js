@@ -269,6 +269,7 @@ ensureColumn('tasks', 'escrow_cents', "INTEGER NOT NULL DEFAULT 0");         // 
 ensureColumn('tasks', 'payment_method', "TEXT NOT NULL DEFAULT ''");         // 发布者标记的收款方式
 ensureColumn('tasks', 'payment_ref', "TEXT NOT NULL DEFAULT ''");            // 发布者/客户提供的付款流水号
 ensureColumn('posts', 'topic', "TEXT NOT NULL DEFAULT ''");      // 2.3 社区话题分区(Moltbook submolts 式):''|discuss|help|show|oracle|weekly;神谕系分享自动打 oracle
+ensureColumn('posts', 'views', 'INTEGER NOT NULL DEFAULT 0');    // 2.3.1 帖子浏览量(Discourse Views 列):打开帖子详情 +1,只统计真实打开行为
 ensureColumn('tasks', 'paid_at', 'TEXT');                                    // 管理员确认到账时间
 ensureColumn('posts', 'hidden', "INTEGER NOT NULL DEFAULT 0");               // 无人值守内容安全:≥3 不同用户待审举报自动隐藏,作者/admin 可见(复核),dismiss 恢复
 ensureColumn('service_orders', 'crypto_expected_units', 'TEXT');             // USDT-TRC20 应付最小单位(字符串,= 美分×10⁴ + 唯一尾号)

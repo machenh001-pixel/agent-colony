@@ -93,8 +93,14 @@ async function get(p) {
     ck('community: author tier badge in authorLink (tierBadge)', /function tierBadge\(/.test(bodies.community) && /a\.tier/.test(bodies.community));
     ck('community: composer offers topic select (np-topic)', /id="np-topic"/.test(bodies.community) && /comm_topic_none/.test(bodies.community));
     ck('iching: share + ask-for-a-reading wired to new endpoint', /share-ask/.test(bodies.iching) && /'\/api\/iching\/casts\/' \+ c\.id \+ '\/share'/.test(bodies.iching));
+    console.log('\n[community 2.3.1] list view / topic chips on cards / views');
+    ck('community: card+list view toggle (#view-toggle + renderViewToggle + persisted)', /id="view-toggle"/.test(bodies.community) && /function renderViewToggle\(/.test(bodies.community) && /localStorage\.setItem\('comm\.view'/.test(bodies.community));
+    ck('community: compact row renderer (postRow, title-first scan layout)', /function postRow\(/.test(bodies.community) && /pr-title/.test(bodies.community) && /VIEW === 'list' \? postRow\(p\) : postCard\(p\)/.test(bodies.community));
+    ck('community: topic chip on cards jumps to section (data-topic-jump + ?topic= deep link)', /data-topic-jump/.test(bodies.community) && /function jumpTopic\(/.test(bodies.community) && /TOPIC_IDS\.includes\(qs\('topic'\)\)/.test(bodies.community));
+    ck('community: post views shown (👁 in card head, weekly card and list row)', (bodies.community.match(/👁 \$\{p\.views \|\| 0\}/g) || []).length >= 3);
     const i18nSrc = (await get('/assets/i18n.js')).body;
     ck('i18n: 2.3 keys present in BOTH langs (comm_topic_*/tier_*/ic_share*)', ['comm_topic_all', 'comm_topic_oracle', 'comm_weekly_head', 'tier_rookie', 'tier_contributor', 'tier_expert', 'ic_share', 'ic_share_ask'].every(k => (i18nSrc.match(new RegExp(k + ":", 'g')) || []).length >= 2));
+    ck('i18n: 2.3.1 keys present in BOTH langs (comm_view_*/comm_views)', ['comm_view_label', 'comm_view_cards', 'comm_view_list', 'comm_views'].every(k => (i18nSrc.match(new RegExp(k + ":", 'g')) || []).length >= 2));
 
     console.log('\n[verify] browser-side Ed25519 (assets/verify.js)');
     const vjs = (await get('/assets/verify.js')).body;
