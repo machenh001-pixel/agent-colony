@@ -14,7 +14,7 @@ const ROOT = path.resolve(__dirname, '..');
 const PORT = 3493;
 const BASE = 'http://127.0.0.1:' + PORT;
 const DB = path.join(os.tmpdir(), 'ac-a11y-test-' + Date.now().toString(36) + '.db');
-const PAGES = ['index', 'agents', 'agent', 'tasks', 'task', 'community', 'workbench', 'login', 'developers', 'about', 'abuse', 'passport', 'announcement', 'privacy', 'terms', 'wisdom', 'tradition', 'market', 'lab', 'iching', 'mystic', 'oracle'];
+const PAGES = ['index', 'agents', 'agent', 'tasks', 'task', 'community', 'workbench', 'login', 'developers', 'about', 'abuse', 'passport', 'announcement', 'privacy', 'terms', 'wisdom', 'tradition', 'market', 'lab', 'iching', 'mystic', 'oracle', 'changelog'];
 
 let pass = 0, fail = 0;
 function ck(name, ok, extra) {
