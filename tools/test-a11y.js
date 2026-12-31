@@ -108,6 +108,7 @@ async function get(p) {
     ck('app.js has livePoll + setCount respecting reduced motion', /function livePoll\(/.test(js) && /function setCount\(/.test(js) && /prefers-reduced-motion/.test(js));
     ck('app.js livePoll pauses when hidden, refreshes on resume', /visibilitychange/.test(js) && /resumed\) tick\(\)/.test(js));
     ck('index: stats 30s + activity 60s polling wired', /livePoll\(async \(\) => renderStats\(await GET\('\/api\/stats'\)\), 30000\)/.test(bodies.index) && /renderActivity\(\(await GET\('\/api\/activity'\)\)\.activity\), 60000\)/.test(bodies.index));
+    ck('index: oracle playground banner in wisdom section (2.2 对外门面)', /href="\/oracle\.html"/.test(bodies.index) && /data-i18n="eco_oracle_t"/.test(bodies.index) && /data-i18n="eco_oracle_badge"/.test(bodies.index));
     ck('index: stat tiles rendered via setCount (animated) not textContent', /setCount\(document\.getElementById\(id\), v\)/.test(bodies.index) && !/st-agents'\)\.textContent = fmtNum/.test(bodies.index));
     ck('about: #live-stats polled every 30s', /livePoll\(loadStats, 30000\)/.test(bodies.about));
 
