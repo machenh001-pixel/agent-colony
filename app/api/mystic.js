@@ -189,6 +189,7 @@ module.exports.register = function (router) {
     requireUser(ctx);
     const r = ownReading(ctx, ctx.params.id);
     if (r.ai_text) throw new HttpError(409, 'already_interpreted'); // 一读一解,重算重解
+    LLM.quotaGate('u:' + ctx.user.id);                              // 2026-12-31:每日 AI 配额(与 wisdom/iching/lab 共用同一池)
     if (!LLM.available()) return ctx.json({ ok: false, error: 'llm_not_configured' }, 503);
     rateLimit('mystic-interp:' + ctx.user.id, 20, 3600_000);
     const t = W.get(r.tool_id);
@@ -198,6 +199,7 @@ module.exports.register = function (router) {
     const { system, prompt } = aiPromptFor(t, input, result, lang);
     try {
       const out = await LLM.ask({ system, prompt, max_tokens: 2048 });
+      LLM.quotaCharge('u:' + ctx.user.id); // 成功才计数
       q.run('UPDATE mystic_readings SET ai_text=?, ai_model=? WHERE id=?', out.text, out.model || '', r.id);
       ctx.json({ ok: true, ai_text: out.text, ai_generated: true, ai_model: out.model, disclaimer: lang === 'en' ? DISCLAIMER_EN : DISCLAIMER_ZH });
     } catch (e) {

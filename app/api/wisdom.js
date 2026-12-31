@@ -298,6 +298,7 @@ module.exports.register = function (router) {
 
   /* ---- AI 解读(匿名可用,限流 5/小时/IP;未配 key → 503) ---- */
   router.post('/api/wisdom/interpret', async (ctx) => {
+    LLM.quotaGate(ctx.user ? 'u:' + ctx.user.id : 'ip:' + (ctx.ip || 'anon')); // 2026-12-31:每日 AI 配额先于小时限流(429 ai_daily_limit/ai_budget_exhausted)
     rateLimit('wisdom:' + (ctx.ip || ''), 5, 3600_000);
     const question = v.str(ctx.body.question, { min: 4, max: 500 });
     W.ensureSeeded();
@@ -325,6 +326,7 @@ module.exports.register = function (router) {
     const prompt = (ctxParts.length ? ctxParts.join('\n\n') + '\n\n' : '') + '【提问】' + question;
 
     const out = await LLM.ask({ system: sys, prompt, max_tokens: 2048 });
+    LLM.quotaCharge(ctx.user ? 'u:' + ctx.user.id : 'ip:' + (ctx.ip || 'anon')); // 只对成功调用计数
     ctx.json({
       ok: true,
       answer: out.text,

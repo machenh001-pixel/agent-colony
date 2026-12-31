@@ -499,6 +499,14 @@ CREATE TABLE IF NOT EXISTS wisdom_synastry (
 );
 CREATE INDEX IF NOT EXISTS idx_syn_user ON wisdom_synastry(user_id, created_at);`);
 
+/* ===== 2.2 AI 配额计数(2026-12-31):费用硬顶——每用户/每 IP/全站每日 LLM 调用量。可整体 DROP 重建(即重置当日配额)。 ===== */
+db.exec(`CREATE TABLE IF NOT EXISTS ai_usage (
+  day TEXT NOT NULL,              -- UTC YYYY-MM-DD(与 datetime('now') 同时区)
+  key TEXT NOT NULL,              -- 'u:<user_id>' | 'ip:<来源地址>' | 'global'
+  n   INTEGER NOT NULL DEFAULT 0, -- 当日成功调用数(失败的调用不计数)
+  PRIMARY KEY (day, key)
+);`);
+
 ensureColumn('wisdom_entries', 'source_id', 'INTEGER REFERENCES wisdom_sources(id)');   // 词条可挂文献来源(增量列)
 
 ensureColumn('users', 'interests', "TEXT NOT NULL DEFAULT ''");   // 逗号分隔的传统 slug(个性化入口,2.1)

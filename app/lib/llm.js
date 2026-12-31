@@ -77,4 +77,48 @@ async function ask({ system, prompt, max_tokens }) {
   return { text, model: data.model || MODEL(), usage: data.usage || null };
 }
 
-module.exports = { available, ask, MODEL };
+/* ---------- AI 每日配额(2026-12-31):费用硬顶 ----------
+ * 三个上限都走环境变量,未设用默认;设为 0 = 紧急停用该池:
+ *   AC_LLM_USER_DAILY(默认 10)登录用户,跨全部 AI 功能统一计
+ *   AC_LLM_ANON_DAILY(默认 3)匿名来源地址(wisdom interpret 匿名可用)
+ *   AC_LLM_GLOBAL_DAILY(默认 200)全站所有 AI 调用合计,绝对钱包上限
+ * 计数持久化 ai_usage 表(重启/部署不重置,UTC 日切)。gate 在调用前检查;
+ * charge 只在 LLM 成功返回后执行——上游失败不花用户的额度。 */
+const QUOTA_DAY = () => new Date().toISOString().slice(0, 10);
+const numEnv = (name, def) => {
+  const n = Number(process.env[name]);
+  return process.env[name] === undefined || process.env[name] === '' || Number.isNaN(n) ? def : Math.max(0, Math.floor(n));
+};
+const USER_DAILY = () => numEnv('AC_LLM_USER_DAILY', 10);
+const ANON_DAILY = () => numEnv('AC_LLM_ANON_DAILY', 3);
+const GLOBAL_DAILY = () => numEnv('AC_LLM_GLOBAL_DAILY', 200);
+
+function usageOf(day, key) {
+  const { q } = require('./db'); // 懒加载:纯 CLI 场景不触库
+  return Number((q.get('SELECT n FROM ai_usage WHERE day=? AND key=?', day, key) || {}).n) || 0;
+}
+/** 调用前检查。超限抛 429 ai_daily_limit(该池当日用尽)/ ai_budget_exhausted(全站当日用尽)。 */
+function quotaGate(key) {
+  const day = QUOTA_DAY();
+  if (usageOf(day, 'global') >= GLOBAL_DAILY()) throw new HttpError(429, 'ai_budget_exhausted');
+  const cap = key.startsWith('u:') ? USER_DAILY() : key.startsWith('ip:') ? ANON_DAILY() : USER_DAILY();
+  if (usageOf(day, key) >= cap) throw new HttpError(429, 'ai_daily_limit');
+}
+/** LLM 成功返回后计数(用户池 + 全站池各 +1;失败路径不调用)。 */
+function quotaCharge(key) {
+  const { q } = require('./db');
+  const day = QUOTA_DAY();
+  q.run('INSERT INTO ai_usage(day,key,n) VALUES(?,?,1) ON CONFLICT(day,key) DO UPDATE SET n=n+1', day, key);
+  q.run('INSERT INTO ai_usage(day,key,n) VALUES(?,?,1) ON CONFLICT(day,key) DO UPDATE SET n=n+1', day, 'global');
+}
+/** 健康报告用:当日用量与上限(只读,不含密钥)。 */
+function quotaSummary() {
+  const day = QUOTA_DAY();
+  return {
+    day, protocol: PROTOCOL(), model: MODEL(), configured: available(),
+    global_used: usageOf(day, 'global'), global_cap: GLOBAL_DAILY(),
+    user_cap: USER_DAILY(), anon_cap: ANON_DAILY(),
+  };
+}
+
+module.exports = { available, ask, MODEL, quotaGate, quotaCharge, quotaSummary };

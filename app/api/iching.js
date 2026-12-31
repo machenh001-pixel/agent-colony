@@ -140,6 +140,7 @@ module.exports.register = function (router) {
     requireUser(ctx);
     const c = ownCast(ctx, ctx.params.id);
     if (c.interpretation) throw new HttpError(409, 'already_interpreted');   // 一次起卦一份解读,重起卦重解
+    LLM.quotaGate('u:' + ctx.user.id);                                        // 2026-12-31:每日 AI 配额(与 wisdom/mystic/lab 共用同一池)
     if (!LLM.available()) return ctx.json({ ok: false, error: 'llm_not_configured' }, 503);
     rateLimit('iching-interp:' + ctx.user.id, 10, 3600_000);
 
@@ -171,6 +172,7 @@ module.exports.register = function (router) {
 
     try {
       const out = await LLM.ask({ system: sys, prompt: promptParts.join('\n'), max_tokens: 2048 });
+      LLM.quotaCharge('u:' + ctx.user.id); // 成功才计数
       q.run(`UPDATE iching_casts SET interpretation=?, interp_model=? WHERE id=?`, out.text, out.model || '', c.id);
       ctx.json({
         ok: true, interpretation: out.text, ai_generated: true,

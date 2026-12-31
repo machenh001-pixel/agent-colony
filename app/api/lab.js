@@ -156,6 +156,7 @@ module.exports.register = function (router) {
     requireUser(ctx);
     const { run, project } = ownRun(ctx, ctx.params.id);
     if (run.status === 'done') throw new HttpError(409, 'already_done');
+    LLM.quotaGate('u:' + ctx.user.id);                                       // 2026-12-31:每日 AI 配额(与 wisdom/iching/mystic 共用同一池)
     if (!LLM.available()) return ctx.json({ ok: false, error: 'llm_not_configured' }, 503);
     rateLimit('lab:' + ctx.user.id, 10, 3600_000);
 
@@ -181,6 +182,7 @@ module.exports.register = function (router) {
         prompt: (ctxParts.length ? ctxParts.join('\n\n') + '\n\n' : '') + '【研究主题】' + run.topic,
         max_tokens: 2048,
       });
+      LLM.quotaCharge('u:' + ctx.user.id); // 成功才计数
       q.run(`UPDATE lab_runs SET result_text=?, result_source='ai', status='done', model=?, finished_at=datetime('now') WHERE id=?`,
         out.text, out.model || '', run.id);
       ctx.json({ ok: true, run: runJson(q.get('SELECT * FROM lab_runs WHERE id=?', run.id)) });

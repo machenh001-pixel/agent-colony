@@ -104,8 +104,24 @@ async function req(method, p, body, cookie) {
     const w10 = await req('DELETE', '/api/wisdom/entries/' + w3.data.entry.id, null, alice);
     ok('admin delete ok', w10.status === 200 && w10.data.deleted === w3.data.entry.id);
 
-    /* ---- [4] AI 解读:未配置 503 + 限流 ---- */
+    /* ---- [4] AI 解读:未配置 503 + 限流 + 每日配额 ---- */
     console.log('\n[4] interpret(未配 LLM)');
+    { // 2026-12-31 配额:gate 在小时限流/可用性检查之前;种子计数直接写 ai_usage
+      const day = new Date().toISOString().slice(0, 10);
+      const seed = (key, n) => { const d = pdb(); d.exec(`INSERT OR REPLACE INTO ai_usage(day,key,n) VALUES('${day}','${key}',${n})`); d.close(); };
+      const wipe = (key) => { const d = pdb(); d.exec(`DELETE FROM ai_usage WHERE day='${day}' AND key='${key}'`); d.close(); };
+      seed('global', 200);
+      let r = await req('POST', '/api/wisdom/interpret', { question: '全站预算耗尽时问任何问题?' });
+      ok('全站日配额满 → 429 ai_budget_exhausted', r.status === 429 && r.data.error === 'ai_budget_exhausted', r.data);
+      wipe('global');
+      seed('ip:127.0.0.1', 3);
+      r = await req('POST', '/api/wisdom/interpret', { question: '匿名 IP 日配额满时提问?' });
+      ok('匿名 IP 日配额满 → 429 ai_daily_limit', r.status === 429 && r.data.error === 'ai_daily_limit', r.data);
+      seed('ip:127.0.0.1', 2); // 降到上限之下
+      r = await req('POST', '/api/wisdom/interpret', { question: '配额未满时应走到 503 分支?' });
+      ok('配额未满 → 穿透到 503 llm_not_configured(顺序正确)', r.status === 503 && r.data.error === 'llm_not_configured', r.data);
+      wipe('ip:127.0.0.1');
+    }
     const i1 = await req('POST', '/api/wisdom/interpret', { question: '五行和四元素有什么区别?', tradition: 'chinese' });
     ok('no key → 503 llm_not_configured', i1.status === 503 && i1.data.error === 'llm_not_configured', i1.data);
     const i2 = await req('POST', '/api/wisdom/interpret', { question: 'ab' });

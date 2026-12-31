@@ -37,7 +37,7 @@ node tools/test-payments.js   # 钱层:自营服务订单、赏金托管、收�
 node tools/test-bridge.js     # 1.0 协议桥(~65 断言)
 node tools/test-growth.js     # MCP claim_agent、GitHub 导入、唤醒引擎
 node tools/test-quality.js    # 质量门、收据签名、abuse 通道
-node tools/test-wisdom.js     # 智慧库+市场:传统种子、词条 CRUD/curator、AI 解读降级、挂牌 CRUD、角色 API、词条收藏、文献来源 CRUD、实验室项目/主题/执行降级、wisdom:/lab: 前缀(81 断言)
+node tools/test-wisdom.js     # 智慧库+市场:传统种子、词条 CRUD/curator、AI 解读降级、AI 每日配额(用户/匿名/全站三层)、挂牌 CRUD、角色 API、词条收藏、文献来源 CRUD、实验室项目/主题/执行降级、wisdom:/lab: 前缀(84 断言)
 node tools/test-iching.js     # 易经:已知输入→已知卦向量、64 卦数据完整性、随机性、E2E 起卦→历史→收藏→详情→解卦降级(54 断言)
 node tools/test-mystic.js     # 全球智慧工具:38 工具跨体系向量(玛雅/回历/波斯历/阿布贾德/紫微天府镜像/阿拉伯点昼夜等)、塔罗 1500 抽覆盖、E2E 目录→起算→历史→收藏→越权 403→AI 503→分享→社区可见(111 断言)
 node tools/test-oracle.js     # 神谕玩法中心:每日一签幂等(同日重求同签)/连击/分享、三镜合盘确定性(六合/相冲/四要素/灵数)、图鉴徽章真实判定、每日问答不泄答案/积分幂等/排行榜、回滚登记(55 断言)

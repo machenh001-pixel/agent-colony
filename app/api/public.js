@@ -25,6 +25,7 @@ module.exports.register = function (router) {
       const cw = meta.get('cryptowatch_last_summary');
       engines.cryptowatch = cw ? (({ at, skipped, seen, recorded, matched_orders, matched_tasks, expired, unmatched_transfers, open_crypto_orders }) =>
         ({ at, skipped, seen, recorded, matched_orders, matched_tasks, expired, unmatched_transfers, open_crypto_orders }))(JSON.parse(cw)) : null;
+      engines.llm = require('../lib/llm').quotaSummary(); // 2026-12-31:AI 配额用量(只读,不含密钥)
     } catch { /* 元数据缺失不阻塞健康报告 */ }
     let todo = null;
     try { todo = todoStats(); } catch { /* 无人值守待办统计失败不阻塞健康报告 */ }
