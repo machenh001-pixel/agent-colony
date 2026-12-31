@@ -450,6 +450,55 @@ db.exec(`CREATE TABLE IF NOT EXISTS mystic_readings (
 CREATE INDEX IF NOT EXISTS idx_mystic_user ON mystic_readings(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_mystic_tool ON mystic_readings(tool_id);`);
 
+/* ---- Oracle Playground 玩法层(2.2:每日一签/合盘/图鉴/问答/排行)----
+   抽签 crypto 随机、一人一日一签(uq_oracle_day);积分唯一键幂等入账(uq_wpoints),不可刷;
+   问答一日一题一答(uq_quiz);合盘历史可回溯。回滚:见 tools/db-rollback.js */
+db.exec(`CREATE TABLE IF NOT EXISTS daily_oracles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,                                  -- UTC YYYY-MM-DD(一人一日一签)
+  hexagram INTEGER NOT NULL,                          -- King Wen 卦号 1-64
+  tarot_idx INTEGER NOT NULL,                         -- 0-77(Rider-Waite 顺序)
+  tarot_reversed INTEGER NOT NULL,
+  rune_idx INTEGER NOT NULL,                          -- 0-23(老弗萨克顺序)
+  rune_reversed INTEGER NOT NULL,
+  shared_post_id INTEGER,                             -- 分享帖(未分享=NULL)
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_oracle_day ON daily_oracles(user_id, day);
+CREATE TABLE IF NOT EXISTS wisdom_points (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  kind TEXT NOT NULL,                                 -- draw|quiz|share|synastry
+  ref TEXT NOT NULL DEFAULT '',                       -- quiz=题号,其余空
+  points INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_wpoints ON wisdom_points(user_id, day, kind, ref);
+CREATE TABLE IF NOT EXISTS wisdom_quiz_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  q INTEGER NOT NULL,                                 -- 1-3
+  entry_id INTEGER NOT NULL,                          -- 正确词条 id(判分基准)
+  chosen_id INTEGER NOT NULL,
+  correct INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_quiz ON wisdom_quiz_log(user_id, day, q);
+CREATE TABLE IF NOT EXISTS wisdom_synastry (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  partner_user_id INTEGER,                            -- 平台成员(生辰=注册日;外部生日则 NULL)
+  partner_date TEXT NOT NULL DEFAULT '',              -- 外部生日 YYYY-MM-DD(成员合盘时为空)
+  result_json TEXT NOT NULL,                          -- 三镜合盘结果(agentcolony-synastry-v1)
+  algo_version TEXT NOT NULL,
+  shared_post_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_syn_user ON wisdom_synastry(user_id, created_at);`);
+
 ensureColumn('wisdom_entries', 'source_id', 'INTEGER REFERENCES wisdom_sources(id)');   // 词条可挂文献来源(增量列)
 
 ensureColumn('users', 'interests', "TEXT NOT NULL DEFAULT ''");   // 逗号分隔的传统 slug(个性化入口,2.1)

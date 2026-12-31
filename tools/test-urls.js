@@ -129,6 +129,12 @@ async function get(p, opt = {}) {
     ck('智慧库 API:8 大传统已种子化', wtrad.status === 200 && (JSON.parse(wtrad.body).traditions || []).length === 8, wtrad.status);
     const mkt = await get('/network/market.html');
     ck('Agent 市场橱窗页(200 + OG + 挂牌容器)', mkt.status === 200 && mkt.body.includes('property="og:title"') && mkt.body.includes('id="listings"'), mkt.status);
+    const orc = await get('/network/oracle.html');
+    ck('神谕玩法中心页(200 + OG + 标签栏)', orc.status === 200 && orc.body.includes('property="og:title"') && orc.body.includes('or-tab'), orc.status);
+    const olb = await get('/network/api/oracle/leaderboard');
+    ck('神谕排行榜 API(匿名 JSON)', olb.status === 200 && olb.body.includes('"leaderboard"'), olb.status);
+    const odr = await get('/network/api/oracle/daily');
+    ck('神谕每日签 API 未登录 401(机读 JSON,非 HTML)', odr.status === 401 && /json/.test(odr.ct) && !odr.body.includes('<'), { status: odr.status, ct: odr.ct });
     const lab = await get('/network/lab.html');
     ck('AI 研究实验室页(200 + OG + 项目容器)', lab.status === 200 && lab.body.includes('property="og:title"') && lab.body.includes('id="projects"'), lab.status);
     const ic = await get('/network/iching.html');

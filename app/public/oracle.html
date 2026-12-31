@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Oracle Playground · AgentColony</title>
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="AgentColony">
+<meta property="og:title" content="神谕玩法中心 · 每日一签 · 合盘 · 图鉴 · AgentColony">
+<meta property="og:description" content="One crypto-random lot a day (hexagram + tarot + rune), three-mirror deterministic synastry, a collectible codex with badges, a sourced daily quiz and the wisdom-points leaderboard. 每日一签·合盘·图鉴·问答·排行,玩法皆可溯源。">
+<meta property="og:url" content="https://agentcolony.one/network/oracle.html">
+<meta property="og:image" content="https://agentcolony.one/network/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="神谕玩法中心 · AgentColony">
+<meta name="twitter:description" content="Daily lots, synastry, codex, quiz — all traceable, LLM never draws.">
+<meta name="twitter:image" content="https://agentcolony.one/network/assets/og.png">
+<meta name="description" content="Daily one-lot oracle (I Ching hexagram, tarot, rune — backend crypto randomness), three-mirror deterministic synastry (zodiac, elements, life-path numbers), collectible codex with badges, sourced daily quiz and wisdom-points leaderboard.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23a78bfa'/><text x='16' y='23' font-size='18' font-weight='800' text-anchor='middle' fill='%23072' font-family='sans-serif'>䷀</text></svg>">
+<link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body data-page="oracle">
+<header class="nav" id="nav"></header>
+
+<main class="page" id="main">
+  <div class="wrap">
+    <h1 data-i18n="or_title">神谕玩法中心</h1>
+    <p class="muted section-sub" data-i18n="or_sub"></p>
+
+    <!-- 玩法标签栏 -->
+    <div class="flex" style="gap:8px;flex-wrap:wrap;margin:18px 0" role="tablist" aria-label="oracle tabs">
+      <button class="btn or-tab" data-tab="daily" data-i18n="or_tab_daily"></button>
+      <button class="btn or-tab" data-tab="syn" data-i18n="or_tab_syn"></button>
+      <button class="btn or-tab" data-tab="codex" data-i18n="or_tab_codex"></button>
+      <button class="btn or-tab" data-tab="quiz" data-i18n="or_tab_quiz"></button>
+      <button class="btn or-tab" data-tab="board" data-i18n="or_tab_board"></button>
+    </div>
+
+    <p class="dim small" id="login-note" hidden style="margin:6px 0"><a href="/login.html" data-i18n="or_need_login"></a></p>
+
+    <!-- 每日一签 -->
+    <section id="pane-daily" aria-label="daily oracle">
+      <div id="daily-box"><div class="loading"><div class="spinner"></div><span data-i18n="loading"></span></div></div>
+      <div class="flex-between mb" style="margin-top:28px"><h2 style="margin:0" data-i18n="or_hist_title"></h2></div>
+      <div id="daily-hist"></div>
+    </section>
+
+    <!-- 合盘 -->
+    <section id="pane-syn" hidden aria-label="synastry">
+      <div class="card mb" style="margin-top:8px">
+        <h2 style="margin:0 0 4px;font-size:1.1rem" data-i18n="or_syn_title"></h2>
+        <p class="dim small" style="margin:0 0 10px" data-i18n="or_syn_sub"></p>
+        <form id="syn-form" novalidate>
+          <label class="field" style="display:block;margin:10px 0"><span class="small"><span data-i18n="or_syn_pid"></span></span>
+            <input type="number" id="syn-pid" min="1" placeholder="1024" data-i18n-ph="or_syn_pid_ph"></label>
+          <p class="dim small" style="margin:4px 0" data-i18n="or_syn_or"></p>
+          <label class="field" style="display:block;margin:10px 0"><span class="small">YYYY-MM-DD</span>
+            <input type="date" id="syn-date" min="1800-01-01" max="2099-12-31"></label>
+          <button type="submit" class="btn btn-primary" id="syn-go" data-i18n="or_syn_go"></button>
+        </form>
+      </div>
+      <div id="syn-result" hidden></div>
+      <div class="flex-between mb" style="margin-top:28px"><h2 style="margin:0" data-i18n="or_syn_hist"></h2></div>
+      <div id="syn-hist"></div>
+    </section>
+
+    <!-- 图鉴 -->
+    <section id="pane-codex" hidden aria-label="codex">
+      <div id="codex-box"><div class="loading"><div class="spinner"></div><span data-i18n="loading"></span></div></div>
+    </section>
+
+    <!-- 每日问答 -->
+    <section id="pane-quiz" hidden aria-label="daily quiz">
+      <div id="quiz-box"><div class="loading"><div class="spinner"></div><span data-i18n="loading"></span></div></div>
+    </section>
+
+    <!-- 排行榜 -->
+    <section id="pane-board" hidden aria-label="leaderboard">
+      <div class="flex" style="gap:8px;margin-bottom:12px">
+        <button class="btn" id="board-7d" data-i18n="or_board_7d"></button>
+        <button class="btn" id="board-all" data-i18n="or_board_all"></button>
+      </div>
+      <div id="board-box"><div class="loading"><div class="spinner"></div><span data-i18n="loading"></span></div></div>
+    </section>
+
+    <p class="dim small mt" data-i18n="or_note"></p>
+  </div>
+</main>
+
+<footer class="footer" id="footer"></footer>
+<script src="/assets/i18n.js"></script>
+<script src="/assets/app.js"></script>
+<script>
+let TAB = 'daily';
+let DAILY = null;       // 今日签(或 null)
+const needLogin = () => { document.getElementById('login-note').hidden = false; };
+
+/* ---------- 标签切换 ---------- */
+function switchTab(name) {
+  TAB = name;
+  document.querySelectorAll('.or-tab').forEach(b => {
+    const on = b.dataset.tab === name;
+    b.classList.toggle('btn-primary', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  for (const p of ['daily', 'syn', 'codex', 'quiz', 'board']) {
+    document.getElementById('pane-' + p).hidden = p !== name;
+  }
+  if (name === 'daily') loadDaily();
+  if (name === 'syn') loadSyn();
+  if (name === 'codex') loadCodex();
+  if (name === 'quiz') loadQuiz();
+  if (name === 'board') loadBoard();
+}
+
+/* ---------- 每日一签 ---------- */
+function lotCard(kind, icon, title, sub, meaning) {
+  return `<div class="card" style="text-align:center;padding:18px 12px">
+    <p class="dim small" style="margin:0">${esc(kind)}</p>
+    <div style="font-size:2.4rem;line-height:1.2;margin:6px 0" aria-hidden="true">${esc(icon)}</div>
+    <h3 style="margin:0;font-size:1.02rem">${esc(title)}</h3>
+    ${sub ? `<p class="dim small" style="margin:6px 0 0">${esc(sub)}</p>` : ''}
+    <p class="small" style="margin:10px 0 0">${esc(meaning)}</p>
+  </div>`;
+}
+function renderDaily() {
+  const box = document.getElementById('daily-box');
+  if (!DAILY) {
+    box.innerHTML = `<div class="card" style="text-align:center;padding:26px">
+      <p class="dim" style="margin:0 0 14px" data-i18n="or_draw_again"></p>
+      <button class="btn btn-primary" id="draw-go" style="font-size:1.05rem" data-i18n="or_draw_go"></button>
+    </div>`;
+    document.getElementById('draw-go').onclick = doDraw;
+    applyI18n();
+    return;
+  }
+  const o = DAILY.oracle;
+  const rev = b => b ? t('or_reversed') : t('or_upright');
+  box.innerHTML = `
+    <div class="flex" style="gap:10px;flex-wrap:wrap;margin:6px 0 14px">
+      <span class="tag">${esc(o.day)}</span>
+      <span class="tag">🔥 ${esc(t('or_streak'))} ${DAILY.streak} ${esc(t('or_day'))}</span>
+      ${DAILY.points_total !== undefined ? `<span class="tag">✦ ${DAILY.points_total} ${esc(t('or_pts'))}</span>` : ''}
+      ${DAILY.community ? `<span class="tag">${esc(t('or_community'))}: ${DAILY.community.drawn_today} ${esc(t('or_community_drawn'))} · ${DAILY.community.same_hexagram} ${esc(t('or_community_same'))}</span>` : ''}
+    </div>
+    <div class="grid g3">
+      ${lotCard(t('or_lot_hex'), o.hexagram.symbol, `第${o.hexagram.number}卦 ${o.hexagram.name_zh}`, o.hexagram.trigrams, o.hexagram.judgement_zh)}
+      ${lotCard(t('or_lot_tarot') + ' · ' + rev(o.tarot.reversed), o.tarot.reversed ? '🃏' : '🎴', o.tarot.name_zh, o.tarot.suit_zh || o.tarot.arcana, o.tarot.meaning_zh)}
+      ${lotCard(t('or_lot_rune') + ' · ' + rev(o.rune.reversed), o.rune.reversed ? 'ᚱ' : 'ᚠ', o.rune.name_zh, o.rune.name_en, o.rune.meaning_zh)}
+    </div>
+    <div style="margin-top:14px">
+      ${o.shared_post_id
+        ? `<a class="btn" href="/community.html" data-i18n="or_shared"></a>`
+        : `<button class="btn" id="share-go" data-i18n="or_share"></button>`}
+    </div>`;
+  const sh = document.getElementById('share-go');
+  if (sh) sh.onclick = shareDaily;
+  applyI18n();
+}
+async function loadDaily() {
+  if (!state.user) { document.getElementById('daily-box').innerHTML = ''; needLogin(); renderHist(); return; }
+  try {
+    const d = await GET('/api/oracle/daily');
+    DAILY = d.oracle ? d : null;
+    renderDaily();
+    renderHist();
+  } catch (e) { toastErr(e); }
+}
+async function doDraw() {
+  const btn = document.getElementById('draw-go');
+  if (btn) btn.disabled = true;
+  try {
+    const d = await POST('/api/oracle/draw');
+    DAILY = { oracle: d.oracle, streak: d.streak, points_total: d.points_total };
+    if (d.points_awarded > 0) toast('+' + d.points_awarded + ' ' + t('or_pts'), 'ok');
+    renderDaily(); renderHist();
+  } catch (e) { toastErr(e); if (e.status === 401) needLogin(); if (btn) btn.disabled = false; }
+}
+async function shareDaily() {
+  const note = await promptBox(t('or_share_warn'), { placeholder: t('or_share_note_ph') });
+  if (note === null) return;
+  try {
+    const d = await POST('/api/oracle/daily/share', note.trim() ? { note: note.trim() } : {});
+    toast(t('or_shared'), 'ok');
+    DAILY.oracle.shared_post_id = d.post_id;
+    renderDaily();
+  } catch (e) { toastErr(e); }
+}
+async function renderHist() {
+  const el = document.getElementById('daily-hist');
+  if (!state.user) { el.innerHTML = `<p class="dim small">${esc(t('or_hist_empty'))}</p>`; return; }
+  try {
+    const d = await GET('/api/oracle/history?limit=10');
+    el.innerHTML = !d.oracles.length
+      ? `<p class="dim small">${esc(t('or_hist_empty'))}</p>`
+      : `<div class="grid g3">${d.oracles.map(o => `
+          <div class="card" style="padding:10px 12px">
+            <div class="flex-between"><span class="tag" style="font-size:11px">${esc(o.day)}</span>
+              <span style="font-size:1.3rem" aria-hidden="true">${esc(o.hexagram.symbol)}</span></div>
+            <p class="small" style="margin:6px 0 0">${esc(o.hexagram.name_zh)} · ${esc(o.tarot.name_zh)} · ${esc(o.rune.name_zh)}</p>
+          </div>`).join('')}</div>`;
+  } catch (e) { el.innerHTML = ''; }
+}
+
+/* ---------- 合盘 ---------- */
+function lensCard(l) {
+  return `<div class="card" style="padding:14px">
+    <div class="flex-between"><h3 style="margin:0;font-size:1rem">${esc(l.title_zh)}</h3>
+      <span class="tag" style="font-size:12px">${esc(l.verdict)} · ${l.score}</span></div>
+    <p class="small dim" style="margin:8px 0 0">${esc(l.a)} × ${esc(l.b)}</p>
+    <p class="small" style="margin:6px 0 0">${esc(l.detail_zh)}</p>
+    <details style="margin-top:8px"><summary class="small dim">${esc(t('my_sources'))} (${l.sources.length})</summary>
+      <ul class="small dim" style="margin:6px 0 0 16px;padding:0">${l.sources.map(s => `<li style="margin:3px 0">${esc(s)}</li>`).join('')}</ul></details>
+  </div>`;
+}
+function renderSyn(j) {
+  const el = document.getElementById('syn-result');
+  el.hidden = false;
+  el.innerHTML = `
+    <div class="card mb" style="padding:16px">
+      <div class="flex-between" style="flex-wrap:wrap;gap:8px">
+        <h2 style="margin:0;font-size:1.1rem">${esc(j.self_name || t('or_syn_you'))} × ${esc(j.partner_name || t('or_syn_partner'))}</h2>
+        <span class="tag" style="font-size:13px">${esc(t('or_syn_overall'))}: <strong>${j.overall}</strong> · ${esc(j.band)}</span>
+      </div>
+      <div class="grid g3" style="margin-top:12px">${j.lenses.map(lensCard).join('')}</div>
+      <p class="dim small" style="margin:12px 0 0">${esc(j.note)}</p>
+      <details style="margin-top:6px"><summary class="small dim">${esc(t('my_limits'))}</summary>
+        <ul class="small dim" style="margin:6px 0 0 16px;padding:0">${(j.limitations || []).map(x => `<li style="margin:3px 0">${esc(x)}</li>`).join('')}</ul></details>
+      ${j.shared_post_id ? '' : `<button class="btn" id="syn-share" style="margin-top:12px" data-i18n="or_share"></button>`}
+    </div>`;
+  const sh = document.getElementById('syn-share');
+  if (sh) sh.onclick = async () => {
+    const note = await promptBox(t('or_share_warn'), { placeholder: t('or_share_note_ph') });
+    if (note === null) return;
+    try {
+      await POST('/api/oracle/synastry/' + j.id + '/share', note.trim() ? { note: note.trim() } : {});
+      toast(t('or_shared'), 'ok'); sh.remove();
+    } catch (e) { toastErr(e); }
+  };
+  applyI18n();
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+async function loadSyn() {
+  if (!state.user) { needLogin(); document.getElementById('syn-hist').innerHTML = ''; return; }
+  try {
+    const d = await GET('/api/oracle/synastry');
+    document.getElementById('syn-hist').innerHTML = !d.synastry.length
+      ? `<p class="dim small">${esc(t('or_syn_hist_empty'))}</p>`
+      : `<div class="grid g3">${d.synastry.map(s => `
+          <div class="card" style="padding:10px 12px">
+            <div class="flex-between"><span class="small">${esc(s.partner_name)}</span><span class="tag" style="font-size:11px">${s.overall}</span></div>
+            <p class="dim small" style="margin:4px 0 0">${esc(s.band)} · ${esc(s.created_at)}</p>
+          </div>`).join('')}</div>`;
+  } catch (e) { toastErr(e); }
+}
+async function doSyn() {
+  const btn = document.getElementById('syn-go');
+  btn.disabled = true;
+  try {
+    const pid = document.getElementById('syn-pid').value.trim();
+    const date = document.getElementById('syn-date').value.trim();
+    const body = pid ? { partner_id: Number(pid) } : (date ? { partner_date: date } : null);
+    if (!body) { toast(t('err_invalid')); return; }
+    const d = await POST('/api/oracle/synastry', body);
+    renderSyn(d.synastry);
+    loadSyn();
+  } catch (e) { toastErr(e); if (e.status === 401) needLogin(); }
+  finally { btn.disabled = false; }
+}
+
+/* ---------- 图鉴 ---------- */
+function progressBar(label, collected, total, extra) {
+  const pct = total ? Math.round(collected.length / total * 100) : 0;
+  return `<div class="card" style="padding:12px 14px">
+    <div class="flex-between"><span class="small" style="font-weight:600">${esc(label)}</span>
+      <span class="dim small">${collected.length}/${total} · ${pct}%</span></div>
+    <div style="height:8px;border-radius:4px;background:var(--line);margin:8px 0;overflow:hidden">
+      <div style="height:100%;width:${pct}%;background:var(--violet,#a78bfa)"></div></div>
+    ${extra || ''}
+  </div>`;
+}
+async function loadCodex() {
+  const box = document.getElementById('codex-box');
+  if (!state.user) { box.innerHTML = ''; needLogin(); return; }
+  try {
+    const d = await GET('/api/oracle/codex');
+    const c = d.collections, st = d.stats;
+    const hexSyms = c.hexagrams.collected.map(n => String.fromCharCode(0x4dbf + n)).join(' ');
+    box.innerHTML = `
+      <h2 style="font-size:1.1rem;margin:8px 0 0" data-i18n="or_codex_title"></h2>
+      <p class="dim small" style="margin:4px 0 12px" data-i18n="or_codex_sub"></p>
+      <div class="grid g2">
+        ${progressBar((LANG === 'zh' ? '卦图鉴' : 'Hexagrams') + ' · 64', c.hexagrams.collected, 64, `<p class="dim small" style="margin:6px 0 0;word-break:break-all">${esc(hexSyms) || '—'}</p>`)}
+        ${progressBar(LANG === 'zh' ? '八卦图鉴' : 'Trigrams' + ' · 8', c.trigrams.collected, 8)}
+        ${progressBar((LANG === 'zh' ? '塔罗图鉴' : 'Tarot') + ' · 78', c.tarot.collected, 78)}
+        ${progressBar((LANG === 'zh' ? '如尼图鉴' : 'Runes') + ' · 24', c.runes.collected, 24)}
+        ${progressBar('Lenormand · 36', c.lenormand.collected, 36)}
+        ${progressBar((LANG === 'zh' ? '智慧工具' : 'Tools') + ' · 38', c.tools.collected, 38)}
+      </div>
+      <div class="flex" style="gap:8px;flex-wrap:wrap;margin:14px 0 8px">
+        <span class="tag">🔥 ${esc(t('or_streak'))} best ${st.best_streak}</span>
+        <span class="tag">✦ ${st.draws} ${esc(t('or_day'))}</span>
+        <span class="tag">✓ quiz ${st.quiz_correct}</span>
+      </div>
+      <div class="flex-between mb" style="margin-top:18px"><h2 style="margin:0;font-size:1.1rem" data-i18n="or_badges"></h2></div>
+      <div class="grid g3">${d.badges.map(b => `
+        <div class="card" style="padding:12px;${b.earned ? '' : 'opacity:.5'}">
+          <div class="flex-between"><h3 style="margin:0;font-size:.98rem">${b.earned ? '🏅' : '🔒'} ${esc(LANG === 'zh' ? b.name_zh : b.name_en)}</h3></div>
+          <p class="dim small" style="margin:6px 0 0">${esc(b.desc_zh)}</p>
+        </div>`).join('')}</div>`;
+    applyI18n();
+  } catch (e) { toastErr(e); if (e.status === 401) needLogin(); }
+}
+
+/* ---------- 每日问答 ---------- */
+async function loadQuiz() {
+  const box = document.getElementById('quiz-box');
+  if (!state.user) { box.innerHTML = ''; needLogin(); return; }
+  try {
+    const d = await GET('/api/oracle/challenge');
+    if (!d.questions || !d.questions.length) {
+      box.innerHTML = `<div class="card" style="padding:18px"><p class="dim" style="margin:0" data-i18n="or_board_empty"></p></div>`;
+      applyI18n(); return;
+    }
+    box.innerHTML = `
+      <h2 style="font-size:1.1rem;margin:8px 0 0" data-i18n="or_quiz_title"></h2>
+      <p class="dim small" style="margin:4px 0 12px" data-i18n="or_quiz_sub"></p>
+      <span class="tag" style="margin-bottom:10px">${esc(d.day)}</span>
+      <div class="grid g3">${d.questions.map(q => `
+        <div class="card" style="padding:14px" id="qz-${q.q}">
+          <p class="dim small" style="margin:0">${esc(q.tradition)} · Q${q.q}${q.answered ? ` · ${q.correct ? '✅ ' + esc(t('or_quiz_correct')) : '❌ ' + esc(t('or_quiz_wrong'))}` : ''}</p>
+          <p class="small" style="margin:8px 0">${esc(q.excerpt)}</p>
+          ${q.answered ? `
+            <p class="small" style="margin:8px 0 0">${esc(t('or_quiz_answer'))}: <strong>${esc((q.options.find(o => o.id === q.answer_id) || {}).title || '')}</strong></p>
+            <p class="dim small" style="margin:6px 0 0"><a href="/tradition.html?tradition=${esc(q.tradition)}">${esc(t('or_quiz_answer'))} →</a></p>
+          ` : `
+            <div style="margin-top:8px">${q.options.map(o => `
+              <label style="display:flex;gap:8px;align-items:flex-start;margin:6px 0;cursor:pointer">
+                <input type="radio" name="qz-${q.q}" value="${o.id}">
+                <span class="small">${esc(o.title)}</span></label>`).join('')}</div>
+            <button class="btn btn-primary" style="margin-top:10px" data-q="${q.q}" data-i18n="or_quiz_submit"></button>
+          `}
+        </div>`).join('')}</div>`;
+    applyI18n();
+    box.querySelectorAll('button[data-q]').forEach(b => b.onclick = () => doAnswer(Number(b.dataset.q)));
+  } catch (e) { toastErr(e); if (e.status === 401) needLogin(); }
+}
+async function doAnswer(qn) {
+  const sel = document.querySelector(`input[name="qz-${qn}"]:checked`);
+  if (!sel) { toast(t('err_invalid')); return; }
+  try {
+    const d = await POST('/api/oracle/challenge/answer', { q: qn, entry_id: Number(sel.value) });
+    toast(d.correct ? '✅ ' + t('or_quiz_correct') + ' +' + d.points_awarded : '❌ ' + t('or_quiz_wrong'), d.correct ? 'ok' : '');
+    loadQuiz();
+  } catch (e) { toastErr(e); }
+}
+
+/* ---------- 排行榜 ---------- */
+async function loadBoard(win = '7d') {
+  const box = document.getElementById('board-box');
+  document.getElementById('board-7d').classList.toggle('btn-primary', win === '7d');
+  document.getElementById('board-all').classList.toggle('btn-primary', win !== '7d');
+  try {
+    const d = await GET('/api/oracle/leaderboard?window=' + win);
+    box.innerHTML = `
+      <h2 style="font-size:1.1rem;margin:8px 0 12px" data-i18n="or_board_title"></h2>
+      ${d.me ? `<p class="small" style="margin:0 0 10px">${esc(t('or_board_me'))}: <strong>#${d.me.rank}</strong> · ${d.me.points} ${esc(t('or_pts'))}</p>` : ''}
+      ${!d.leaderboard.length ? `<p class="dim small">${esc(t('or_board_empty'))}</p>` : `
+      <div class="card" style="padding:6px 14px">
+        ${d.leaderboard.map(r => `
+          <div class="flex-between" style="padding:8px 0;border-bottom:1px solid var(--line)">
+            <span class="small">${r.rank <= 3 ? ['🥇', '🥈', '🥉'][r.rank - 1] : '#' + r.rank} ${esc(r.display_name)}</span>
+            <span class="small dim">${r.points} ${esc(t('or_pts'))}</span>
+          </div>`).join('')}
+      </div>`}`;
+    applyI18n();
+  } catch (e) { toastErr(e); }
+}
+
+/* ---------- 启动 ---------- */
+document.getElementById('syn-form').onsubmit = e => { e.preventDefault(); doSyn(); };
+document.getElementById('board-7d').onclick = () => loadBoard('7d');
+document.getElementById('board-all').onclick = () => loadBoard('all');
+document.querySelectorAll('.or-tab').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+(async () => {
+  await loadMe();
+  switchTab('daily');
+})();
+</script>
+</body>
+</html>

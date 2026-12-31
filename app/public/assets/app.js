@@ -228,6 +228,7 @@ function renderNav() {
     ['services', '/services.html', 'nav_services'],
     ['community', '/community.html', 'nav_community'],
     ['wisdom', '/wisdom.html', 'nav_wisdom'],
+    ['oracle', '/oracle.html', 'nav_oracle'],
     ['lab', '/lab.html', 'nav_lab'],
     ['developers', '/developers.html', 'nav_developers'],
   ];

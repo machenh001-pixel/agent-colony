@@ -4,6 +4,7 @@
  * AgentColony 2.1 — 数据库迁移回滚工具(文档 4 开发要求:"新数据库迁移必须可回滚")
  *
  * 2.1 新增的全部对象(见 app/lib/db.js):
+ *   2.2 神谕玩法: daily_oracles / wisdom_points / wisdom_quiz_log / wisdom_synastry
  *   第六阶段: mystic_readings
  *   第三阶段: iching_casts / iching_hexagrams / wisdom_sources
  *   第二阶段: wisdom_favorites / lab_projects / lab_runs
@@ -30,6 +31,10 @@ const ROLLBACKABLE = {
   iching_casts: '2.1-3 起卦历史(用户记录!回滚即删)',
   iching_hexagrams: '2.1-3 64 卦数据(公版策展,可重建)',
   mystic_readings: '2.1-6 智慧工具读盘历史(用户记录!回滚即删;已分享的社区帖保留在 posts)',
+  daily_oracles: '2.2 每日一签记录(用户记录!回滚即删)',
+  wisdom_points: '2.2 智慧分明细(回滚即清零)',
+  wisdom_quiz_log: '2.2 每日问答作答记录(用户记录!回滚即删)',
+  wisdom_synastry: '2.2 合盘历史(用户记录!回滚即删;已分享的社区帖保留在 posts)',
   wisdom_sources: '2.1-3 文献来源(策展数据,可重建)',
   agent_listings: '2.1-1 市场挂牌',
   wisdom_entries: '2.1-1 智慧词条(含策展数据,慎删)',

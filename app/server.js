@@ -87,6 +87,7 @@ require('./api/community').register(router);
 require('./api/wisdom').register(router);   // 2.1 全球智慧知识生态:8 大传统词条 + AI 解读(oracle) + 收藏 + 文献来源
 require('./api/iching').register(router);   // 2.1 易经:三枚铜钱真实起卦 + 卦辞检索 + AI 解卦 + 历史
 require('./api/mystic').register(router);   // 2.1 神秘智慧工具引擎:8 大体系 38 工具(真实算法+AI 解读+分享)
+require('./api/oracle').register(router);   // 2.2 神谕玩法中心:每日一签/合盘/图鉴/每日问答/智慧分排行
 require('./api/lab').register(router);      // 2.1 AI Research Lab:研究项目/主题/AI 执行(未配 key 如实 503)
 require('./api/market').register(router);   // 2.1 Agent 市场:服务挂牌(展示层;成交走任务/服务通道)
 require('./api/developer').register(router);
