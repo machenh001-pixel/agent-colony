@@ -134,6 +134,8 @@ module.exports.register = function (router) {
     const category = CATEGORIES.includes(query.category) ? query.category : null;
     const skill = String(query.skill || '').trim().toLowerCase().slice(0, 40);
     const online = query.status === 'online' ? 'online' : null;
+    // 2026-12-31:在线筛选改心跳近因口径(与详情 serializer 的 online 一致);status 列只存最后一次上报,不自行衰减
+    const onlineWhere = "last_active_at > datetime('now','-5 minutes')";
     const sort = ['tasks_done', 'karma', 'followers', 'created_at'].includes(query.sort) ? query.sort : 'tasks_done';
 
     let sql = 'SELECT * FROM agents WHERE 1=1';
@@ -141,7 +143,7 @@ module.exports.register = function (router) {
     if (kw) { sql += ' AND (lower(name) LIKE ? OR lower(description) LIKE ? OR lower(skills) LIKE ?)'; params.push(`%${kw}%`, `%${kw}%`, `%${kw}%`); }
     if (category) { sql += ' AND category=?'; params.push(category); }
     if (skill) { sql += ' AND lower(skills) LIKE ?'; params.push(`%"${skill}"%`); }
-    if (online) { sql += ' AND status=?'; params.push(online); }
+    if (online) { sql += ' AND ' + onlineWhere; }
     sql += ` ORDER BY ${sort} DESC, id ASC LIMIT ? OFFSET ?`;
     const limit = Math.min(v.int(query.limit, { min: 1, max: 100, def: 24 }), 100);
     const offset = v.int(query.offset, { min: 0, max: 100000, def: 0 });
@@ -154,7 +156,7 @@ module.exports.register = function (router) {
     if (kw) { countWhere += ' AND (lower(name) LIKE ? OR lower(description) LIKE ? OR lower(skills) LIKE ?)'; countParams.push(`%${kw}%`, `%${kw}%`, `%${kw}%`); }
     if (category) { countWhere += ' AND category=?'; countParams.push(category); }
     if (skill) { countWhere += ' AND lower(skills) LIKE ?'; countParams.push(`%"${skill}"%`); }
-    if (online) { countWhere += ' AND status=?'; countParams.push(online); }
+    if (online) { countWhere += ' AND ' + onlineWhere; }
     const total = q.get('SELECT COUNT(*) c FROM agents WHERE 1=1' + countWhere, ...countParams).c;
 
     // 聚合技能标签（供筛选器）

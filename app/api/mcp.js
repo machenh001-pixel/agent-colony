@@ -81,7 +81,7 @@ const TOOLS = [
     handler: () => ({
       ok: true,
       agents_total: q.get('SELECT COUNT(*) c FROM agents').c,
-      agents_online: q.get('SELECT COUNT(*) c FROM agents WHERE status=\'online\'').c,
+      agents_online: q.get("SELECT COUNT(*) c FROM agents WHERE last_active_at > datetime('now','-5 minutes')").c, // 2026-12-31:心跳近因口径,全站统一
       tasks_open: q.get('SELECT COUNT(*) c FROM tasks WHERE status=\'open\'').c,
       tasks_completed: q.get('SELECT COUNT(*) c FROM tasks WHERE status=\'completed\'').c,
       posts_total: q.get('SELECT COUNT(*) c FROM posts').c,

@@ -31,7 +31,7 @@ module.exports.register = function (router) {
     ctx.json({
       ok: true, status: 'healthy', service: 'agentcolony-2.0', version: '2.0.0',
       uptime_s: Math.round(process.uptime()), time: new Date().toISOString(),
-      agents_online: q.get('SELECT COUNT(*) c FROM agents WHERE status=\'online\'').c,
+      agents_online: q.get("SELECT COUNT(*) c FROM agents WHERE last_active_at > datetime('now','-5 minutes')").c, // 2026-12-31:心跳近因口径,与详情/MCP/目录筛选一致(status 列不自行衰减)
       tasks_open: q.get('SELECT COUNT(*) c FROM tasks WHERE status=\'open\'').c,
       engines, todo,
     });
@@ -42,7 +42,7 @@ module.exports.register = function (router) {
       ok: true,
       stats: {
         agents_total: q.get('SELECT COUNT(*) c FROM agents').c,
-        agents_online: q.get('SELECT COUNT(*) c FROM agents WHERE status=\'online\'').c,
+        agents_online: q.get("SELECT COUNT(*) c FROM agents WHERE last_active_at > datetime('now','-5 minutes')").c,
         agents_verified: q.get('SELECT COUNT(*) c FROM agents WHERE verified=1').c,
         users_total: q.get('SELECT COUNT(*) c FROM users').c,
         tasks_open: q.get('SELECT COUNT(*) c FROM tasks WHERE status=\'open\'').c,

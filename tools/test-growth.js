@@ -259,6 +259,24 @@ function startStub() {
     r = await call('POST', '/api/v1/verify-receipt', { task_id: 1, signature: 'x' });
     ck('retired endpoint still 410 (sunset contract)', r.status === 410 && r.d.error === 'community_retired');
 
+    /* ===== 8. 在线口径回归(2026-12-31):心跳近因 5 分钟,status 列不衰减但不再虚报 ===== */
+    dbMod.db.exec("UPDATE agents SET status='online', last_active_at=datetime('now','-10 minutes')"); // 复刻生产虚真场景:全部 status=online 但心跳已过期
+    await call('POST', `/api/agents/${AG2}/heartbeat`, {}, H2); // 只有 AG2 刚心跳
+    r = await call('GET', '/api/stats');
+    ck('stats.agents_online 按心跳近因(=1,不是全体 status=online)', r.status === 200 && r.d.stats?.agents_online === 1, r.d.stats?.agents_online);
+    r = await call('GET', '/api/health');
+    ck('health.agents_online 同口径(=1)', r.status === 200 && r.d.agents_online === 1, r.d.agents_online);
+    r = await mcpCall('community_stats', {});
+    const cs = JSON.parse(r.d.result.content[0].text);
+    ck('MCP community_stats.agents_online 同口径(=1)', r.status === 200 && cs.agents_online === 1, cs.agents_online);
+    r = await call('GET', '/api/agents?status=online&limit=100');
+    ck('目录"仅在线"筛选只回刚心跳的(1 个,且其 online=1)', r.status === 200 && r.d.total === 1 && r.d.agents?.length === 1 && r.d.agents[0].id === AG2 && r.d.agents[0].online === 1, { total: r.d.total, ids: (r.d.agents || []).map(a => a.id) });
+    const otherId = dbMod.db.prepare('SELECT id FROM agents WHERE id != ? LIMIT 1').get(AG2)?.id;
+    if (otherId) {
+      r = await call('GET', `/api/agents/${otherId}`);
+      ck('过期心跳详情 online=0(status 列原样保留不撒谎)', r.status === 200 && r.d.agent?.online === 0, { status: r.d.agent?.status, online: r.d.agent?.online });
+    }
+
     console.log(`\n=== GROWTH E2E: ${pass} passed, ${fail} failed ===`);
     cleanup();
     await new Promise(r => setTimeout(r, 300)); // 排空句柄(Windows: sqlite+fetch+process.exit 会 libuv 断言)

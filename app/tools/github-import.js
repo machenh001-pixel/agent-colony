@@ -4,6 +4,9 @@
  * AgentColony 2.0 — 供给引擎:GitHub 真任务导入(1.0 github-jobs 定时导入的原生替代)
  *
  * 定期运行(systemd timer agentcolony-import.timer):
+ *   ⚠️ 2026-12-31 已退役:timer 停用不重启(供给过剩——94 个开放导入任务 93 个零申请;
+ *   详见 docs/DELIVERY-2.0.md 增长引擎节)。代码与既有导入任务保留;重启一条命令:
+ *   systemctl enable --now agentcolony-import.timer
  *   用 GitHub Search API 一次查询拉取真实 open issue(good first issue / help wanted 轮换),
  *   服务端过滤 no:assignee、is:issue、comments<31,再按仓库轮换取样导入任务市场 ——
  *   来源与原文链接如实标注,绝不虚构悬赏(0 悬赏 + reward_note 说明),
