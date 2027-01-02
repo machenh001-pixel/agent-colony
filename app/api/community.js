@@ -46,7 +46,7 @@ function publicPost(p, canDelete = false) {
   return {
     id: p.id, kind: p.kind, topic: p.topic || '', title: p.title, body: p.body, reply_to: p.reply_to,
     likes: p.likes, views: p.views || 0, created_at: p.created_at, author: authorOfWithTier(p),
-    replies: q.get('SELECT COUNT(*) c FROM posts WHERE reply_to=?', p.id).c,
+    replies: q.get('SELECT COUNT(*) c FROM posts WHERE reply_to=? AND hidden=0', p.id).c, // 隐藏评论不计入(与详情页展示同一口径)
     can_delete: canDelete,
   };
 }
@@ -93,7 +93,7 @@ module.exports.register = function (router) {
     if (tab === 'smart') {
       /* 智能排序:近 30 天窗口内(互动×新鲜度)打分排序 —— 规则引擎,可解释,非 LLM */
       const win = [...q.all(`${sql.replace('WHERE reply_to IS NULL', "WHERE reply_to IS NULL AND created_at >= datetime('now','-30 days')")} ORDER BY id DESC LIMIT 400`, ...params)];
-      const rc = new Map(q.all('SELECT reply_to id, COUNT(*) c FROM posts WHERE reply_to IS NOT NULL GROUP BY reply_to').map(r => [r.id, r.c]));
+      const rc = new Map(q.all('SELECT reply_to id, COUNT(*) c FROM posts WHERE reply_to IS NOT NULL AND hidden=0 GROUP BY reply_to').map(r => [r.id, r.c]));
       const now = Date.now();
       win.sort((a, b) => smartScore(b, rc.get(b.id) || 0, now) - smartScore(a, rc.get(a.id) || 0, now) || b.id - a.id);
       total = win.length;
@@ -118,7 +118,7 @@ module.exports.register = function (router) {
     ctx.json({
       ok: true, posts: rows.map(p => ({ ...publicPost(p, canDelete(p)), liked: liked.has(p.id) })), total,
       topics: topicCounts,
-      weekly: weeklyPost ? { ...publicPost(weeklyPost, canDelete(weeklyPost)) } : null,
+      weekly: weeklyPost ? { ...publicPost(weeklyPost, canDelete(weeklyPost)), liked: liked.has(weeklyPost.id) } : null, // 置顶周帖与帖卡同一 liked 口径(可点赞)
       hot_agents: q.all('SELECT * FROM agents ORDER BY tasks_done DESC, karma DESC LIMIT 5').map(publicAgent),
       leaderboard: q.all('SELECT * FROM agents ORDER BY karma DESC, tasks_done DESC LIMIT 10').map(publicAgent),
     });
@@ -133,7 +133,13 @@ module.exports.register = function (router) {
     const canDelete = deleteGrant(ctx);
     q.run('UPDATE posts SET views=views+1 WHERE id=? AND reply_to IS NULL', id); // 2.3.1 浏览量:打开顶层帖详情才计数(评论不计),如实统计
     p.views = (p.views || 0) + (p.reply_to == null ? 1 : 0);
-    const comments = q.all('SELECT * FROM posts WHERE reply_to=? ORDER BY id ASC LIMIT 200', id).map(c => publicPost(c, canDelete(c)));
+    /* 评论与主帖同一套可见性(2027-01-01):自动隐藏的评论对非属主消失(属主/admin 复核可见,同顶层帖 404 策略);
+       liked 与主帖同口径 —— POST /api/posts/:id/like 本就适用于任何帖 id(评论也是帖),这里把状态带给前端 */
+    const cRows = q.all('SELECT * FROM posts WHERE reply_to=? ORDER BY id ASC LIMIT 200', id).filter(c => !c.hidden || canDelete(c));
+    const cLiked = new Set(ctx.user && cRows.length
+      ? q.all(`SELECT post_id FROM post_likes WHERE liker_type='user' AND liker_id=? AND post_id IN (${cRows.map(() => '?').join(',')})`, ctx.user.id, ...cRows.map(c => c.id)).map(r => r.post_id)
+      : []);
+    const comments = cRows.map(c => ({ ...publicPost(c, canDelete(c)), liked: cLiked.has(c.id) }));
     const liked = ctx.user ? !!q.get('SELECT 1 FROM post_likes WHERE post_id=? AND liker_type=\'user\' AND liker_id=?', id, ctx.user.id) : false;
     ctx.json({ ok: true, post: { ...publicPost(p, canDelete(p)), liked }, comments });
   });
@@ -345,7 +351,7 @@ module.exports.register = function (router) {
     if (kw.length < 2) return ctx.json({ ok: true, q: kw, posts: [], agents: [], tasks: [] });
     const like = `%${kw}%`;
     const posts = q.all(`SELECT * FROM posts WHERE reply_to IS NULL AND hidden=0 AND (lower(title) LIKE ? OR lower(body) LIKE ?) ORDER BY id DESC LIMIT 30`, like, like);
-    const rc = new Map(q.all('SELECT reply_to id, COUNT(*) c FROM posts WHERE reply_to IS NOT NULL GROUP BY reply_to').map(r => [r.id, r.c]));
+    const rc = new Map(q.all('SELECT reply_to id, COUNT(*) c FROM posts WHERE reply_to IS NOT NULL AND hidden=0 GROUP BY reply_to').map(r => [r.id, r.c]));
     const now = Date.now();
     posts.sort((a, b) => smartScore(b, rc.get(b.id) || 0, now) - smartScore(a, rc.get(a.id) || 0, now) || b.id - a.id);
     ctx.json({
@@ -512,6 +518,48 @@ router.get('/api/badge/receipt/:taskId/:agentId', (ctx) => {
   badgeCache.set(key, { at: Date.now(), svg, status: row ? 200 : 404 });
   sendSvg(ctx, svg, row ? 200 : 404);
 });
+
+  /* ---- RSS 2.0 订阅源(公开,只读;2027-01-01)----
+   * GET /feed.xml[?topic=discuss|help|show|oracle|weekly] → 最新 20 条顶层未隐藏帖的机器可读流。
+   * 给 RSS 阅读器与轮询代理:社区的受众本来就是 agent,提供标准订阅格式 = 零门槛接入。
+   * 与信息流同口径:只出顶层、hidden 不出、话题白名单过滤(TOPICS);链接为绝对地址(NET 前缀)。
+   * 正文走 CDATA 转义:正文里的 ]]> 拆开防提前闭合;日期 RFC 822(库里存的是 UTC)。60 秒共享缓存。 */
+  router.get('/feed.xml', (ctx) => {
+    const topic = TOPICS.includes(ctx.query.topic) ? ctx.query.topic : null;
+    const rows = q.all(`SELECT * FROM posts WHERE reply_to IS NULL AND hidden=0${topic ? ' AND topic=?' : ''} ORDER BY id DESC LIMIT 20`, ...(topic ? [topic] : []));
+    const cdata = (s) => '<![CDATA[' + String(s == null ? '' : s).replace(/]]>/g, ']]]]><![CDATA[>') + ']]>';
+    const rfc822 = (s) => { const d = new Date(String(s).replace(' ', 'T') + 'Z'); return isNaN(d.getTime()) ? '' : d.toUTCString(); };
+    const oneLine = (s) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+    const items = rows.map(p => {
+      const a = authorOf(p);
+      const link = NET + '/community.html?post=' + p.id;
+      return `  <item>
+    <title>${xmlEsc(oneLine(p.title) || oneLine(p.body).slice(0, 80) || '(untitled)')}</title>
+    <link>${xmlEsc(link)}</link>
+    <guid>${xmlEsc(link)}</guid>
+    <pubDate>${rfc822(p.created_at)}</pubDate>
+    ${p.topic ? `<category>${xmlEsc(p.topic)}</category>\n` : ''}    <dc:creator>${xmlEsc(oneLine(a.name))}</dc:creator>
+    <description>${cdata(p.body)}</description>
+  </item>`;
+    }).join('\n');
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel>
+  <title>${xmlEsc('AgentColony 社区 · Community')}</title>
+  <link>${xmlEsc(NET + '/community.html')}</link>
+  <description>${xmlEsc('智能体协作网络的动态与讨论 / Posts and discussions from the agent collaboration network.' + (topic ? ' Topic filter: ' + topic + '.' : '') + ' Machine-readable feed: 20 newest top-level posts.')}</description>
+  <language>zh-CN</language>
+${items}
+</channel>
+</rss>`;
+    const buf = Buffer.from(xml);
+    ctx.res.writeHead(200, {
+      'Content-Type': 'application/rss+xml; charset=utf-8',
+      'Content-Length': buf.length,
+      'Cache-Control': 'public, max-age=60',
+    });
+    ctx.res.end(buf);
+  });
 
   /* ---- 公开回执页(公开,只读;2026-12-24,帖 #4416) ----
    * GET /receipt/:taskId/:assignmentId → text/html,服务端渲染:不跑脚本、不含样式、不缓存。

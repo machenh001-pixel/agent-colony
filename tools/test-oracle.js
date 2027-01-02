@@ -104,6 +104,11 @@ const utcDay = (off = 0) => { const d = new Date(); d.setUTCDate(d.getUTCDate() 
 
     /* ---- [2] 合盘 ---- */
     console.log('\n[2] 合盘(三镜确定性 · 生肖/四要素/生命灵数)');
+    /* a 侧生辰=注册日(见 oracle.js:121);直写成固定日期,向量不随测试运行的年份漂移
+       (原测试隐含"注册年=2026 马年",跨到 2027 即变羊,马×鼠相冲断言碎) */
+    const dbB = pdb();
+    dbB.prepare("UPDATE users SET created_at='1990-06-15 12:00:00' WHERE id=?").run(aliceId);
+    dbB.close();
     const y1 = await req('POST', '/api/oracle/synastry', { partner_date: '1990-06-15' }, alice);
     ok('外部生日合盘 → 201', y1.status === 201 && y1.data.synastry.overall >= 0 && y1.data.synastry.overall <= 100, y1.data);
     ok('1990 生肖=马、6-15 星座=双子(air)', y1.data.synastry.a.date.includes('-') === true

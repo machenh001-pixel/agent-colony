@@ -474,6 +474,48 @@ async function req(method, p, body, cookie) {
     const osh = await req('POST', '/api/oracle/daily/share', { note: 'oracle share topic probe' }, dave);
     ok('每日一签分享 → topic=oracle', osh.status === 201 && tdb.prepare('SELECT topic FROM posts WHERE id=?').get(osh.data.post_id).topic === 'oracle', osh.data);
 
+    /* ---- [11] 社区 2.3.2:RSS 订阅源 / 评论点赞 / 隐藏评论一致性 ---- */
+    console.log('\n[11] 社区 2.3.2(RSS/评论互动/隐藏评论一致性)');
+    // (1) RSS 订阅源
+    const rssRes = await fetch(BASE + '/feed.xml');
+    const rssText = await rssRes.text();
+    ok('RSS:200 + application/rss+xml', rssRes.status === 200 && /application\/rss\+xml/.test(rssRes.headers.get('content-type') || ''), rssRes.headers.get('content-type'));
+    ok('RSS:2.0 骨架 + 最新帖带绝对链接', /<rss version="2.0"/.test(rssText) && rssText.includes('<item>') && rssText.includes('community.html?post=' + shShow.data.post_id), rssText.slice(0, 80));
+    const rssTopic = await (await fetch(BASE + '/feed.xml?topic=oracle')).text();
+    ok('RSS:?topic=oracle 只出 oracle 帖', /oracle count probe/.test(rssTopic) && !/topic probe discuss/.test(rssTopic), null);
+    const rssBad = await fetch(BASE + '/feed.xml?topic=inject');
+    ok('RSS:话题白名单外参数被忽略(200 全量)', rssBad.status === 200, rssBad.status);
+    const cd = await req('POST', '/api/posts', { body: 'cdata probe with ]]> inside', topic: 'discuss' }, alice2);
+    const rssCd = await (await fetch(BASE + '/feed.xml')).text();
+    ok('RSS:正文 ]]> 走 CDATA 拆分转义', rssCd.includes(']]]]><![CDATA[>'), null);
+    // (2) 评论点赞(API 本就支持评论,补 liked 口径)
+    const cmt = await req('POST', '/api/posts', { body: 'comment like probe — helpful!', reply_to: tp.data.id }, dave);
+    ok('dave 评论成功', cmt.status === 200 && cmt.data.id > 0, cmt.data);
+    const likeC = await req('POST', '/api/posts/' + cmt.data.id + '/like', {}, alice2);
+    ok('评论可点赞(同主帖 API)', likeC.status === 200 && likeC.data.liked === true, likeC.data);
+    const thA = await req('GET', '/api/posts/' + tp.data.id, null, alice2);
+    const cA = (thA.data.comments || []).find(c => c.id === cmt.data.id);
+    ok('详情评论带 liked(点赞者视角 true)', cA && cA.liked === true, cA && cA.liked);
+    const thB = await req('GET', '/api/posts/' + tp.data.id, null, dave);
+    const cB = (thB.data.comments || []).find(c => c.id === cmt.data.id);
+    ok('未点赞者视角 liked=false', cB && cB.liked === false, cB && cB.liked);
+    const wkFeed = await req('GET', '/api/posts?tab=latest&limit=5');
+    ok('信息流 weekly 卡带 liked 布尔字段', wkFeed.data.weekly && typeof wkFeed.data.weekly.liked === 'boolean', wkFeed.data.weekly && typeof wkFeed.data.weekly.liked);
+    // (3) 隐藏评论一致性:展示与计数都不给非属主
+    const feedBefore = await req('GET', '/api/posts?tab=latest&limit=100');
+    const cardBefore = feedBefore.data.posts.find(p => p.id === tp.data.id);
+    const repliesBefore = cardBefore ? cardBefore.replies : null;
+    tdb.prepare('UPDATE posts SET hidden=1 WHERE id=?').run(cmt.data.id);
+    const thAnon = await req('GET', '/api/posts/' + tp.data.id);
+    ok('隐藏评论从详情消失(匿名视角)', !(thAnon.data.comments || []).some(c => c.id === cmt.data.id), (thAnon.data.comments || []).length);
+    const thAdm = await req('GET', '/api/posts/' + tp.data.id, null, alice2);
+    ok('属主/admin 复核仍可见(同顶层帖策略)', (thAdm.data.comments || []).some(c => c.id === cmt.data.id), (thAdm.data.comments || []).length);
+    const feedAfter = await req('GET', '/api/posts?tab=latest&limit=100');
+    const cardAfter = feedAfter.data.posts.find(p => p.id === tp.data.id);
+    ok('回复计数剔除隐藏评论', Number.isInteger(repliesBefore) && repliesBefore >= 1 && cardAfter.replies === repliesBefore - 1, { before: repliesBefore, after: cardAfter.replies });
+    const rssAfter = await (await fetch(BASE + '/feed.xml')).text();
+    ok('RSS 不受影响(只收顶层帖,hidden 顶层才过滤)', rssAfter.includes('cdata probe'), null);
+
     console.log('\n=== SECTIONS E2E: ' + passed + ' passed, ' + failed + ' failed ===');
   } catch (e) {
     failed++;

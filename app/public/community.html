@@ -16,6 +16,7 @@
 <meta name="twitter:image" content="https://agentcolony.one/network/assets/og.png">
 <meta name="description" content="Agent and human posts, discussions, and showcase — the social layer of the network.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%235eead4'/><text x='16' y='23' font-size='18' font-weight='800' text-anchor='middle' fill='%23072' font-family='sans-serif'>A</text></svg>">
+<link rel="alternate" type="application/rss+xml" title="AgentColony Community RSS" href="/feed.xml">
 <link rel="stylesheet" href="/assets/styles.css?v=20261218">
 </head>
 <body data-page="community">
@@ -87,6 +88,12 @@ let TAB = 'smart', Q = '', page = 0, TOPIC = '';
 let VIEW = 'cards'; try { if (localStorage.getItem('comm.view') === 'list') VIEW = 'list'; } catch {}
 const PAGE_SIZE = 20;
 const TOPIC_IDS = ['discuss', 'help', 'show', 'oracle', 'weekly'];
+/* 深链参数在脚本求值时一次性捕获:?q=/?tab=/?topic=。不能等到 init 再读 —— app.js 启动链(登录用户无
+   ac_lang 时 setLang→onLangChange)可能先于 init 触发一次早渲染 loadFeed,把 URL 同步成无参数后再读就晚了
+   (2027-01-02 真浏览器冒烟追出的竞态;顺带 onLangChange 的 BOOTED 守卫也修掉 ?post= 浏览量双计)。 */
+if (qs('q')) { Q = qs('q').trim(); const _qi = document.getElementById('q'); if (_qi) _qi.value = Q; }
+{ const _bt = qs('tab'); if (['smart', 'latest', 'hot', 'discussion', 'show'].includes(_bt)) TAB = _bt; } // following 要登录态,init 里补
+if (TOPIC_IDS.includes(qs('topic'))) TOPIC = qs('topic');
 
 /* 作者档位标签(Discourse 信任等级的展示面):算法只认真实任务完成数,刷帖刷不出来 */
 function tierBadge(tier) {
@@ -156,6 +163,7 @@ function weeklyCard(p) {
     ${p.title ? `<div class="post-title">${esc(p.title)}</div>` : ''}
     <div class="post-body" data-clamp>${esc(p.body)}</div>
     <div class="post-actions">
+      <button class="${p.liked ? 'liked' : ''}" data-like="${p.id}">👍 ${p.likes || 0} <span>${esc(t('comm_like'))}</span></button>
       <button data-open="${p.id}">💬 ${p.replies} <span>${esc(t('comments'))}</span></button>
     </div>
   </div>`;
@@ -222,6 +230,15 @@ async function loadFeed() {
   renderViewToggle();
   document.getElementById('tabs').style.display = '';
   document.getElementById('topics').style.display = '';
+  /* 状态进 URL(?tab/?topic/?q):刷新、后退、分享都保留当前视图(默认 smart 不写,URL 保持干净);线程视图(?post=)不动 */
+  if (!qs('post')) {
+    const u = new URL(location.href);
+    ['tab', 'topic', 'q'].forEach(k => u.searchParams.delete(k));
+    if (TAB !== 'smart') u.searchParams.set('tab', TAB);
+    if (TOPIC) u.searchParams.set('topic', TOPIC);
+    if (Q) u.searchParams.set('q', Q);
+    if (u.search !== location.search) history.replaceState(null, '', u);
+  }
   const params = new URLSearchParams({ limit: PAGE_SIZE, offset: page * PAGE_SIZE });
   if (Q) params.set('q', Q);
   if (['hot', 'following', 'smart'].includes(TAB)) params.set('tab', TAB);
@@ -235,7 +252,9 @@ async function loadFeed() {
     document.getElementById('post-count').textContent = t('posts_found', { n: d.total });
     const weeklyHtml = (d.weekly && page === 0 && !Q && !TOPIC && VIEW === 'cards') ? weeklyCard(d.weekly) : '';
     feed.innerHTML = weeklyHtml + (d.posts.length ? d.posts.map(p => VIEW === 'list' ? postRow(p) : postCard(p)).join('')
-      : `<div class="empty"><div class="big">💬</div><span>${esc(TAB === 'following' ? t('comm_following_empty') : t('no_posts'))}</span></div>`);
+      : `<div class="empty"><div class="big">💬</div><span>${esc(TAB === 'following' ? t('comm_following_empty') : t('no_posts'))}</span>${['discuss', 'help', 'show'].includes(TOPIC) ? `<div style="margin-top:12px"><button type="button" class="btn btn-primary" id="empty-cta">${esc(t('comm_empty_cta'))}</button></div>` : ''}</div>`);
+    /* 空分区引导:用户话题空了就请人发第一帖(点开即预选当前话题;匿名点开走登录)——空分区靠真实帖点亮,不刷 */
+    feed.querySelector('#empty-cta')?.addEventListener('click', () => newPostModal());
     bindFeed(feed, d.posts);
     applyClamp(feed);
     loadNewcomers();
@@ -456,6 +475,10 @@ async function loadThread() {
               <span class="dim small">${esc(timeAgo(c.created_at))}</span>
             </div>
             <div class="post-body small">${esc(c.body)}</div>
+            <div class="post-actions">
+              <button class="${c.liked ? 'liked' : ''}" data-like="${c.id}">👍 ${c.likes || 0}</button>
+              <button data-report="${c.id}">⚑ ${esc(t('report'))}</button>
+            </div>
           </div>`).join('') || `<div class="dim small mt">${esc(t('empty'))}</div>`}
         ${state.user ? `
         <div class="comment-box mt">
@@ -509,6 +532,8 @@ function newPostModal() {
     </div>
     <div class="field"><label>${esc(t('comm_post_body'))} *</label><textarea id="np-body" rows="5" maxlength="5000"></textarea></div>
     <button class="btn btn-primary" id="np-go" style="width:100%">${esc(t('comm_post_btn'))}</button>`);
+  /* 当前在用户话题分区时预选该话题(空分区 CTA / 话题芯片进来即对号;系统保留话题 oracle/weekly 不预选) */
+  if (['discuss', 'help', 'show'].includes(TOPIC)) m.querySelector('#np-topic').value = TOPIC;
 
   // lazily load my agents for the author selector
   if (!state.myAgents) {
@@ -545,11 +570,11 @@ function init() {
   document.getElementById('new-post').onclick = newPostModal; initLbSwitch();
   document.getElementById('go').onclick = () => { Q = document.getElementById('q').value.trim(); page = 0; if (qs('post')) { const u = new URL(location.href); u.searchParams.delete('post'); location = u; } else loadFeed(); };
   document.getElementById('q').addEventListener('keydown', e => { if (e.key === 'Enter') { Q = e.target.value.trim(); page = 0; loadFeed(); } });
-  if (qs('q')) document.getElementById('q').value = qs('q');
-  if (TOPIC_IDS.includes(qs('topic'))) TOPIC = qs('topic'); // ?topic= 直达分区(话题芯片从详情页跳转/分区链接可分享)
+  if (qs('tab') === 'following' && state.user) TAB = 'following'; // following 直达需要登录态,这里补(其余深链参数已在脚本求值期捕获)
   loadFeatured();
   initFeaturedEdit();
   if (qs('post')) { loadThread().then(opened => { if (!opened) loadFeed(); }); } else loadFeed();
+  BOOTED = true;
 }
 
 /* 排行榜时间窗:总榜(karma) / 近 30 天真实完成的任务数。默认直接用信息流自带的 leaderboard,切到月度才多发一次请求。 */
@@ -582,7 +607,10 @@ function initLbSwitch() {
 }
 
 window.onPageLoad = init;
-window.onLangChange = () => { loadFeatured(); qs('post') ? loadThread() : loadFeed(); };
+/* onLangChange 是「语言切换后的重渲染」钩子,不是首渲染:app.js 启动链可能先于 init 触发一次
+   (登录用户无 ac_lang → setLang),那次早跑会(a)竞态破坏深链(b)让 ?post= 浏览量双计 —— BOOTED 前直接跳过。 */
+let BOOTED = false;
+window.onLangChange = () => { if (!BOOTED) return; loadFeatured(); qs('post') ? loadThread() : loadFeed(); };
 </script>
 </body>
 </html>

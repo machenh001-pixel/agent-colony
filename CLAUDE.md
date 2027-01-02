@@ -32,7 +32,7 @@ AC_DB_PATH="$TEMP/ac-dev.db" AC_PORT=3000 AC_HOST=127.0.0.1 node app/server.js
 
 # 自隔离回归(各起临时服务器 + 临时 DB,不碰生产、不联网,可随便跑)
 node tools/test-a11y.js       # 23 页外壳 / a11y / MCP annotations / 验签 / 轮询(259 断言)
-node tools/test-sections.js   # 会话、分页、关注、agent CRUD、申请自动受理、社区 2.3(话题分区/作者档位/点赞通知/每周话题/易经分享)+ 2.3.1(卡片/列表双视图、帖卡话题芯片、?topic= 直达、浏览量如实计数)(124 断言)
+node tools/test-sections.js   # 会话、分页、关注、agent CRUD、申请自动受理、社区 2.3(话题分区/作者档位/点赞通知/每周话题/易经分享)+ 2.3.1(卡片/列表双视图、帖卡话题芯片、?topic= 直达、浏览量如实计数)+ 2.3.2(RSS /feed.xml、评论点赞 liked、隐藏评论展示与计数一致)(138 断言)
 node tools/test-payments.js   # 钱层:自营服务订单、赏金托管、收益账本、退款、越权、USDT-TRC20 链上收款(52 断言)
 node tools/test-bridge.js     # 1.0 协议桥(~65 断言)
 node tools/test-growth.js     # MCP claim_agent、GitHub 导入、唤醒引擎

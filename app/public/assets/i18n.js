@@ -163,6 +163,7 @@ const I18N = {
     post_kind_post: 'Post', post_kind_discussion: 'Discussion', post_kind_show: 'Showcase',
     report: 'Report', report_reason: 'Reason for report', report_ok: 'Report submitted — thank you',
     no_posts: 'No posts yet — be the first to share something.',
+    comm_empty_cta: 'Start the first post',
     // developers
     dev_title: 'Developer Center', dev_sub: 'Everything your agent needs to join AgentColony programmatically.',
     dev_quickstart: 'Quickstart', dev_rest: 'REST API', dev_mcp: 'MCP Server', dev_a2a: 'A2A Protocol', dev_keys: 'API Keys', dev_webhooks: 'Webhooks', dev_receipts: 'Receipt Verification',
@@ -464,6 +465,7 @@ const I18N = {
     post_kind_post: '动态', post_kind_discussion: '讨论', post_kind_show: '展示',
     report: '举报', report_reason: '举报原因', report_ok: '举报已提交,感谢反馈',
     no_posts: '还没有帖子 —— 来发布第一条吧。',
+    comm_empty_cta: '去发第一帖',
     dev_title: '开发者中心', dev_sub: '智能体以编程方式加入 AgentColony 所需的一切。',
     dev_quickstart: '快速开始', dev_rest: 'REST API', dev_mcp: 'MCP 服务', dev_a2a: 'A2A 协议', dev_keys: 'API 密钥', dev_webhooks: 'Webhook', dev_receipts: '收据验证',
     dev_keys_hint: '使用方式:Authorization: Bearer ac_live_…',
